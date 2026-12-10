@@ -15,16 +15,30 @@ function firstMatch(text, patterns) {
   return null;
 }
 
-// Revenue: looks for "total net revenue ... $X billion" style lines in Exhibit 99.1 text.
+// Revenue: prose lines AND table-style "Revenue 35,400" (millions) / "net sales $X" layouts.
 export function extractRevenue(text) {
-  const m = firstMatch(text, [
+  const prose = firstMatch(text, [
     /(?:total\s+)?(?:net\s+)?revenue[s]?\s+(?:was|of|were|:)?\s*\$([\d,]+(?:\.\d+)?)\s*(billion|million)/i,
     /revenue[s]?\s+of\s+\$([\d,]+(?:\.\d+)?)\s*(billion|million)/i,
+    /(?:net\s+)?sales\s+(?:was|of|were|:)?\s*\$([\d,]+(?:\.\d+)?)\s*(billion|million)/i,
   ]);
-  if (!m) return null;
-  const v = money(m[1]);
-  if (v == null) return null;
-  return /billion/i.test(m[2]) ? v * 1e9 : v * 1e6;
+  if (prose) {
+    const v = money(prose[1]);
+    if (v != null) return /billion/i.test(prose[2]) ? v * 1e9 : v * 1e6;
+  }
+  const table = text.match(/(?:total\s+)?(?:net\s+)?revenue[s]?\s+\$?([\d,]{4,})\b(?!\s*(?:billion|million|%))/i)
+    || text.match(/(?:net\s+)?sales\s+\$?([\d,]{4,})\b/i);
+  if (table) {
+    const v = money(table[1]);
+    if (v != null && v > 1000) return v * 1e6; // statements are in $ millions
+  }
+  return null;
+}
+
+export function extractRemainingAuthorization(text) {
+  const m = text.match(/\$([\d,.]+)\s*billion of (?:share )?repurchase authorization remaining/i)
+    || text.match(/\$([\d,.]+)\s*billion[^.]{0,60}?remaining[^.]{0,40}?repurchase/i);
+  return m ? money(m[1]) * 1e9 : null;
 }
 
 // EPS (diluted, GAAP preferred when both present): "diluted EPS ... $X" / "net income per diluted share $X"
@@ -90,11 +104,16 @@ export function extractMargin(text) {
 }
 
 export function parseRelease(text) {
-  return {
+  const parsed = {
     revenue: extractRevenue(text),
     eps: extractEps(text),
     guidance: extractGuidance(text),
     buyback: extractBuyback(text),
     margin: extractMargin(text),
+    remainingAuthorization: extractRemainingAuthorization(text),
   };
+  // Parse confidence (P1-5): how much of the release we could actually read.
+  const hits = [parsed.revenue != null, parsed.eps != null, parsed.guidance.direction !== 'unknown', parsed.remainingAuthorization != null].filter(Boolean).length;
+  parsed.confidence = hits >= 3 ? 'high' : hits === 2 ? 'medium' : hits === 1 ? 'low' : 'none';
+  return parsed;
 }

@@ -1,0 +1,137 @@
+// ALL user-facing wording lives here. Rule: plain everyday words first, tiny tech line last.
+// Every alert carries a SPECIFIC risk line ("Risk: ...") -- never generic boilerplate alone.
+
+export const dirWord = (d) => ({ bullish: 'looks good', bearish: 'looks bad', neutral: 'no clear direction' })[d] ?? d;
+export const scoreWord = (n) => ['', 'tiny', 'small', 'medium', 'big', 'huge'][Math.max(0, Math.min(5, n))] ?? '';
+export const riskLine = (specific) => `Risk: ${specific} If in doubt, wait and re-read the official announcement.`;
+
+const SIMPLE_GOOD = [
+  [/^Guidance RAISED/, 'Future outlook improved.'],
+  [/^Guidance LOWERED/, 'Future outlook got worse.'],
+  [/^Guidance WITHDRAWN/, 'They stopped giving an outlook.'],
+  [/^Revenue surprise/, 'Sales beat expectations.'],
+  [/^EPS surprise/, 'Profit per share beat expectations.'],
+  [/^Buyback increased/, 'Buyback plan increased.'],
+  [/^Buyback new/, 'New buyback plan announced.'],
+  [/^Buyback headline appears STALE/, 'Buyback headline is old news repeated — not new money.'],
+  [/^Buyback execution confirmed/, 'They actually bought back shares.'],
+  [/^ASR/, 'Accelerated buyback started.'],
+  [/^Margin expanded$/, 'Profit margins improved.'],
+  [/^Margin compressed$/, 'Profit margins shrank.'],
+];
+const SIMPLE_UNKNOWN = [
+  [/^Revenue vs consensus/, 'Sales vs expectations — we could not read it, or no expectation was recorded.'],
+  [/^EPS vs consensus/, 'Profit vs expectations — could not read it clearly.'],
+  [/^Guidance direction not parsed/, 'What they expect next — could not read it clearly.'],
+];
+const simplify = (list) => (s) => list.find(([re]) => re.test(s))?.[1] ?? String(s);
+export const laymanGoodBad = simplify(SIMPLE_GOOD);
+export const laymanUnknown = simplify(SIMPLE_UNKNOWN);
+
+export function laymanAnalogs(t) {
+  if (!t) return null;
+  if (/No comparable prior/.test(t)) return 'Past similar news: not enough history yet.';
+  const same = t.match(/Same ticker[^\n]*\(n=(\d+)/)?.[1];
+  const peer = t.match(/Peer group[^\n]*\(n=(\d+)/)?.[1];
+  return `Past similar news: same company ${same ?? 0} time(s), similar companies ${peer ?? 0} time(s). Small samples — treat as a hint, not proof.${/ANECDOTAL/.test(t) ? ' Too few samples to trust.' : ''}`;
+}
+
+export function laymanSummary({ ticker, name, analysis, filingUrl, analogText, consensusUsed, itemCode, parsedConfidenceNote = null }) {
+  const L = [];
+  const good = analysis.good ?? [], bad = analysis.bad ?? [], unknown = analysis.unknown ?? [];
+  L.push(`${ticker} — ${analysis.verdict === 'bullish' ? 'looks good news' : analysis.verdict === 'bearish' ? 'looks bad news' : 'mixed / unclear news'} (${scoreWord(analysis.materiality)} size)`);
+  L.push('What happened in simple words:');
+  if (analysis.guidance === 'raised') L.push('• The company now expects BETTER results than before. This is the part the market cares about most.');
+  else if (analysis.guidance === 'lowered') L.push('• The company now expects WORSE results than before. Even if last quarter was good, this usually hurts the share price.');
+  else if (analysis.guidance === 'withdrawn') L.push('• The company stopped telling investors what to expect. That usually means trouble or big uncertainty.');
+  else if (analysis.guidance === 'maintained') L.push("• The company's outlook did not change.");
+  else L.push('• We could not read what the company said about the future clearly — check the announcement yourself.');
+  const bk = analysis.buyback?.kind;
+  if (bk === 'increased') L.push('• They increased the money set aside to buy back their own shares. Buying back shares usually helps remaining holders a little.');
+  else if (bk === 'new') L.push('• They announced a new plan to buy back their own shares. This can help, but only if they actually buy.');
+  else if (bk === 'stale-repeat') L.push('• The buyback headline looks like the SAME announcement repeated — no new money. Do not get excited by this one.');
+  else if (bk === 'execution-confirmed') L.push('• They confirmed they actually bought back shares recently. That is stronger than just promising to.');
+  else if (bk === 'asr') L.push('• They started an accelerated buyback — shares get retired quickly.');
+  else if (bk === 'remaining-disclosed') L.push(`• They told us how much buyback money is left: about $${((analysis.buyback.remaining ?? 0) / 1e9).toFixed(1)}B.`);
+  if (parsedConfidenceNote) L.push(parsedConfidenceNote);
+  if (good.length) L.push(`Good signs:\n${good.slice(0, 3).map((g) => `• ${laymanGoodBad(g)}`).join('\n')}`);
+  if (bad.length) L.push(`Warning signs:\n${bad.slice(0, 3).map((g) => `• ${laymanGoodBad(g)}`).join('\n')}`);
+  if (unknown.length) L.push(`We could not tell:\n${unknown.slice(0, 2).map((u) => `• ${laymanUnknown(u)}`).join('\n')}`);
+  const ana = laymanAnalogs(analogText);
+  if (ana) L.push(ana);
+  L.push(riskLine(
+    analysis.guidance === 'lowered' || analysis.guidance === 'withdrawn'
+      ? 'guidance was cut — shares often keep falling even after the first drop.'
+      : analysis.materiality >= 4
+        ? 'this is big news, so the price may swing a lot tonight and often overshoots before settling.'
+        : 'small news like this is often already expected and the price may barely move.'
+  ));
+  L.push(`Details: ${name ?? ticker} filing${filingUrl ? ' ' + filingUrl : ''}${itemCode ? ` | ${itemCode}` : ''}${consensusUsed ? ` | ${consensusUsed}` : ''}${analysis.parseConfidence ? ` | parse=${analysis.parseConfidence}` : ''}`);
+  L.push('Not financial advice — information only.');
+  return L.join('\n');
+}
+export function laymanNews({ item, cls }) {
+  const when = item.pubDate ? new Date(item.pubDate).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'time unknown';
+  return [
+    `${cls.scope === 'SECTOR/MACRO' ? 'Whole-sector' : cls.scope} news — ${scoreWord(cls.materiality)} (${cls.materiality}/5)${cls.unverified ? ' — ⚠️ NOT CONFIRMED yet' : ''}`,
+    `Headline: ${item.title}`,
+    `Details: type=${cls.type}, direction=${cls.direction}, source=${cls.source}, ${when}${cls.hasNumbers ? ', numbers found' : ''}, matched='${cls.cue}'${cls.unverified ? ', rumor language capped score' : ''}.`,
+    riskLine(cls.unverified
+      ? 'this is a rumor — rumors get denied often and can push the price the wrong way fast.'
+      : cls.materiality >= 4
+        ? 'big headline — price may overshoot tonight. Read the original story/filing before deciding anything.'
+        : 'medium story — check whether bigger sources (Reuters/company) confirm it.'),
+    item.link ? `Link: ${item.link}` : '',
+    'Not financial advice — information only.',
+  ].filter(Boolean).join('\n');
+}
+
+export function laymanDigest(items) {
+  return [`📰 News round-up — ${items.length} item(s):`,
+    ...items.slice(0, 12).map(({ item, cls }) => `• ${cls.scope}: ${item.title} (${cls.source})`),
+    'Not financial advice — information only.'].join('\n');
+}
+
+export function laymanBigMove({ entry, det, confidence, filingUrl, newsLink }) {
+  const L = [
+    `${entry.ticker} moved a lot today — ${det.quote.dayChangePct != null && det.quote.dayChangePct < 0 ? 'down' : 'up'} ${det.quote.dayChangePct != null ? Math.abs(det.quote.dayChangePct * 100).toFixed(1) + '%' : 'unknown amount'}`,
+    `Trading activity: ${det.volumeMultiple != null ? det.volumeMultiple.toFixed(1) + '× normal pace' : 'normal'}`,
+    `Likely reason: ${confidence}`,
+  ];
+  if (newsLink) L.push(`Related headline: ${newsLink.title} (${newsLink.source ?? 'news'})`);
+  if (filingUrl) L.push(`Company filing: ${filingUrl}`);
+  L.push(riskLine('big same-day moves often partly reverse tomorrow — check the reason above before reacting.'));
+  L.push(`Details: price=$${det.quote.price?.toFixed(2) ?? 'n/a'}, triggers=${det.triggers.join('; ') || 'none'}, excess move=${det.excessVsBench != null ? (det.excessVsBench * 100).toFixed(2) + '%' : 'n/a'} vs ${det.benchUsed ?? 'SPY/SOXX'}, source=${det.quote.source ?? 'unknown'}.`);
+  L.push('Not financial advice — information only.');
+  return L.join('\n');
+}
+
+export function laymanPreEarnings({ entry, schedText, epsTxt, revTxt, prior, baseTxt }) {
+  return [
+    `${entry.ticker} reports results soon (${schedText}).`,
+    `Expected profit per share: ${epsTxt}. Expected sales: ${revTxt}.`,
+    `Last outlook they gave: ${prior ?? 'not recorded'}.`,
+    `Buyback money set aside so far: ${baseTxt}.`,
+    riskLine('most of the price move happens in the first minutes after results — wait for the outlook line, not just the headline.'),
+    'Not financial advice — information only.',
+  ].join('\n');
+}
+
+export function laymanHealth(lines) {
+  return [`⚠️ Heads-up about this alert tool:`, ...lines.map((l) => `• ${l}`),
+    'Your alerts may be incomplete until the source recovers. Nothing was invented — missing data stays missing.',
+    'Not financial advice — information only.'].join('\n');
+}
+
+export function laymanScorecard(text) {
+  const resolved = text.match(/Resolved events: (\d+)/)?.[1];
+  const dir = text.match(/Direction correct: ([^\n]+)/)?.[1];
+  return [
+    '📊 How accurate have our alerts been?',
+    resolved ? `Checked ${resolved} past results.` : 'Not enough finished results to judge yet.',
+    dir && dir !== 'n/a (no raised/lowered samples)' ? `Outlook calls matched the next-week move ${dir} times.` : 'Outlook calls: not enough samples yet.',
+    riskLine('past accuracy does not guarantee the next result — treat history as a track record to check, not a promise.'),
+    `Details: ${text.replace(/\n/g, ' | ')}`,
+    'Not financial advice — information only.',
+  ].join('\n');
+}

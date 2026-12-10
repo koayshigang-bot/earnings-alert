@@ -3,17 +3,20 @@
 // Modes: (default) live pass | --once | --dry-run | --simulate TICKER | --backfill | --scorecard
 import { join } from 'node:path';
 import { config, ROOT, loadDotEnv, loadWatchlist } from './config.mjs';
-import { loadState, saveState, alertOnce } from './state.mjs';
+import { loadState, saveState, alertOnce, pruneState } from './state.mjs';
 import { sendTelegram } from './telegram.mjs';
 import { tickerToCik, submissionsForCik, recentFilings, fetchFilingText } from './edgar.mjs';
 import { resolveSchedule, describeWhen } from './calendar.mjs';
 import { parseRelease } from './parse-release.mjs';
 import { analyze, formatSummaryLines } from './analyze.mjs';
-import { findAnalogs, resolveOutcomes, scorecard } from './history.mjs';
-import { detectBigMove, confidenceLabel, formatBigMove } from './bigmove.mjs';
-import { fetchBestQuote } from './prices.mjs';
-import { fetchGoogleNews, fetchYahooHeadlines, headlineKey, STANDING_QUERIES, tickerQuery } from './news.mjs';
-import { classifyNews, formatNewsAlert, formatDigest } from './news-analysis.mjs';
+import { findAnalogs, resolveOutcomes, scorecard, regimeFor } from './history.mjs';
+import { detectBigMove, confidenceLabel, findNewsLink } from './bigmove.mjs';
+import { fetchBestQuote, fetchDailyHistory } from './prices.mjs';
+import { fetchGoogleNews, fetchYahooHeadlines, headlineKey, STANDING_QUERIES, tickerQuery, PRIORITY_TICKERS } from './news.mjs';
+import { classifyNews } from './news-analysis.mjs';
+import { laymanSummary, laymanNews, laymanDigest, laymanBigMove, laymanPreEarnings, laymanHealth, laymanScorecard } from './layman.mjs';
+import { makeHealth } from './health.mjs';
+import { extractItem703, applyItem703 } from './item703.mjs';
 
 loadDotEnv();
 const args = process.argv.slice(2);
@@ -25,10 +28,50 @@ const etToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_
 const etDateOf = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(d);
 const fmtMoney = (v) => (v == null ? 'Unknown' : `$${(v / 1e9).toFixed(2)}B`);
 
+let HEALTH = null; // set in main() once state is loaded
+
 async function notify(state, text, logRow) {
   const r = await sendTelegram(text, { dryRun: DRY });
   state.alertsLog.push({ at: new Date().toISOString(), dryRun: DRY, ...logRow });
   return r;
+}
+
+const isItem202 = (items) => /(^|,)2\.02(,|$)/.test(items ?? '');
+
+// P2-10: harvest Item 703 from the newest 10-Q/10-K when it is newer than the stored baseline.
+async function harvest703(state, entry, cikMap, submissionsCache) {
+  const t = entry.ticker;
+  const cik = cikMap.get(t);
+  if (!cik) return;
+  try {
+    if (!submissionsCache.has(t)) submissionsCache.set(t, await submissionsForCik(cik));
+    const rows = recentFilings(submissionsCache.get(t), ['10-Q', '10-K'], 2);
+    const newest = rows[0];
+    if (!newest) return;
+    const base = state.baselines[t];
+    if (base?.item703At && base.item703ForAccession === newest.accessionNumber) return;
+    const text = await fetchFilingText(newest).catch(() => '');
+    if (!text) return;
+    const t703 = extractItem703(text);
+    if (!t703.found) return;
+    state.baselines[t] = applyItem703(base, t703, { filingDate: newest.filingDate, sourceUrl: newest.url });
+    state.baselines[t].item703ForAccession = newest.accessionNumber;
+    console.log(`${t} Item 703 harvested from ${newest.form} ${newest.filingDate}: remaining=${t703.remainingAuthorization ?? 'n/a'}, rows=${t703.rows.length}`);
+  } catch (e) { console.warn(`${t} Item 703 harvest failed: ${e.message}`); }
+}
+
+// P2-11 audit modes
+function auditList(state, n = 10) {
+  const rows = (state.alertsLog ?? []).filter((a) => ['filing-result', 'big-move', 'news-instant'].includes(a.kind)).slice(-n * 3);
+  const unmarked = rows.filter((a) => !state.audit[`${a.kind}|${a.ticker}|${a.at}`]).slice(0, n);
+  if (!unmarked.length) { console.log('No unmarked alerts to audit.'); return; }
+  console.log('Mark each with: node src/main.mjs --audit-mark "KIND|TICKER|ISO" correct|wrong');
+  for (const a of unmarked) console.log(`${a.kind}|${a.ticker ?? ''}|${a.at}  fingerprint=${JSON.stringify(a).slice(0, 160)}`);
+}
+function auditMark(state, key, mark) {
+  if (!key || !['correct', 'wrong'].includes(mark)) { console.error('Usage: --audit-mark "KIND|TICKER|ISO" correct|wrong'); return; }
+  state.audit[key] = mark;
+  console.log(`Marked ${key} = ${mark}`);
 }
 
 async function simulate(ticker, state) {
@@ -42,7 +85,7 @@ async function simulate(ticker, state) {
   const baseline = { authorization: 4e9 }; // smaller than fictional $6B mention -> expect INCREASED
   const analysis = analyze({ parsed, consensus: { revenue: entry.consensusRevenue, eps: entry.consensusEps }, baseline });
   const analogText = await findAnalogs({ ticker, group: entry.group, eventType: 'earnings', guidance: analysis.guidance, events: state.events }).catch(() => 'Historical analogs: unavailable in simulation');
-  const text = formatSummaryLines({ ticker, name: entry.name, analysis, consensusUsed: 'SIMULATED consensus=null (unless pinned in watchlist.json)', filingUrl: '(simulated — no real filing)', analogText });
+  const text = laymanSummary({ ticker, name: entry.name, analysis, consensusUsed: 'SIMULATED expectations (unless you pinned numbers in watchlist.json)', filingUrl: '(simulated — no real filing)', analogText, itemCode: 'SIM 8-K items=2.02' });
   console.log(`--- SIMULATE ${ticker} (baseline $4.00B vs fictional $6B mention) ---\n${text}`);
   await notify(state, `[SIM] ${text}`, { kind: 'simulate', ticker });
 }
@@ -77,17 +120,36 @@ async function backfill(state, watchlist, cikMap) {
   }
   const res = await resolveOutcomes(state.events);
   console.log(`Backfill done: +${added} events; outcomes resolved=${res.resolved} pending=${res.pending}`);
-  console.log(scorecard(state.events));
+  console.log(scorecard(state.events, state.audit));
 }
 async function livePass(state, watchlist, cikMap) {
   const today = etToday();
+  const submissionsCache = new Map();
   const benchQuotes = {};
-  for (const b of config.benchmarks) benchQuotes[b] = await fetchBestQuote(b).catch(() => null);
+  for (const b of config.benchmarks) benchQuotes[b] = await fetchBestQuote(b, HEALTH).catch(() => null);
+  const benchHist = await fetchDailyHistory('SOXX', '6mo', HEALTH).catch(() => []);
 
   for (const entry of watchlist) {
     const t = entry.ticker;
-    // --- 1) Pre-earnings window alerts (GitHub drift tolerated via +10min window + dedupe keys) ---
-    const sched = await resolveSchedule(entry, today).catch(() => null);
+    // --- 1) Pre-earnings window alerts + D-1 consensus reminder (P1-8) ---
+    const sched = await resolveSchedule(entry, today, HEALTH).catch(() => null);
+    if (sched?.when) {
+      const minsAwayD1 = (sched.when.getTime() - Date.now()) / 60000;
+      const pinsMissing = entry.consensusRevenue == null && entry.consensusEps == null;
+      const pinStale = entry.consensusPinnedAt && Date.now() - new Date(entry.consensusPinnedAt).getTime() > 120 * 864e5;
+      if (minsAwayD1 > 0 && minsAwayD1 <= 24 * 60 && (pinsMissing || pinStale)) {
+        const key = `${t}|${etDateOf(sched.when)}|pin-reminder`;
+        if (alertOnce(state, key)) {
+          await notify(state, [
+            `${t} reports in under a day — your expected numbers are ${pinsMissing ? 'not recorded' : 'older than 120 days'}.`,
+            `Open watchlist.json and pin consensusRevenue / consensusEps for ${t} (TipRanks/MarketBeat free) so surprise math is real.`,
+            `Risk: without your pinned numbers we will show "Unknown" instead of guessing — safe, but less useful.`,
+            `Details: pin-reminder, ${pinsMissing ? 'missing' : 'stale >120d'}, when=${describeWhen(sched)}`,
+            'Not financial advice — information only.',
+          ].join('\n'), { kind: 'pin-reminder', ticker: t });
+        }
+      }
+    }
     if (sched?.when) {
       const minsAway = (sched.when.getTime() - Date.now()) / 60000;
       for (const w of config.preAlertWindowsMin) {
@@ -97,25 +159,29 @@ async function livePass(state, watchlist, cikMap) {
             const epsTxt = entry.consensusEps != null ? `$${entry.consensusEps} (pinned)` : sched.epsForecast != null ? `$${sched.epsForecast} (Nasdaq calendar, ${sched.noOfEsts ?? '?'} ests)` : 'Unknown';
             const revTxt = entry.consensusRevenue != null ? fmtMoney(entry.consensusRevenue) : 'Unknown (pin it in watchlist.json)';
             const base = state.baselines[t];
-            const text = [
-              `EARNINGS SOON — ${t} (${entry.name ?? ''})`,
-              `When: ${describeWhen(sched)}`,
-              `Consensus EPS: ${epsTxt} | Revenue: ${revTxt}`,
-              `Prior guidance: ${entry.priorGuidance ?? 'Unknown — see last release'}`,
-              `Buyback baseline: ${base?.authorization != null ? `${fmtMoney(base.authorization)} authorized${base.asOfDate ? ' as of ' + base.asOfDate : ''}` : 'none on file yet'}`,
-              'Key questions: guidance direction, margins, buyback execution (Item 703). Not financial advice.',
-            ].join('\n');
+            const text = laymanPreEarnings({
+              entry,
+              schedText: describeWhen(sched),
+              epsTxt,
+              revTxt,
+              prior: entry.priorGuidance,
+              baseTxt: base?.remaining != null ? `${fmtMoney(base.remaining)} left (from ${base.item703At ? 'Item 703 filing' : 'announcement'})`
+                : base?.authorization != null ? `${fmtMoney(base.authorization)} authorized${base.asOfDate ? ' (as of ' + base.asOfDate + ')' : ''}`
+                : 'none on file yet',
+            });
             await notify(state, text, { kind: 'pre-earnings', ticker: t, windowMin: w });
           }
           break;
         }
       }
     }
-    // --- 2) Fresh filing detection (earnings / buyback) ---
+    // --- 2) Fresh filing detection (earnings / buyback) + Item 703 harvest ---
     const cik = cikMap.get(t);
     if (cik) {
       try {
-        const sub = await submissionsForCik(cik);
+        if (!submissionsCache.has(t)) submissionsCache.set(t, await submissionsForCik(cik));
+        const sub = submissionsCache.get(t);
+        await harvest703(state, entry, cikMap, submissionsCache);
         const rows = recentFilings(sub, ['8-K', '6-K'], 3);
         const yesterday = etDateOf(new Date(Date.now() - 864e5));
         const fresh = rows.find((r) => r.filingDate === today || r.filingDate === yesterday);
@@ -127,19 +193,23 @@ async function livePass(state, watchlist, cikMap) {
             const parsed = parseRelease(textFiling);
             const consensus = { revenue: entry.consensusRevenue, eps: entry.consensusEps ?? sched?.epsForecast ?? null };
             const analysis = analyze({ parsed, consensus, baseline: state.baselines[t] });
-            // Noise guard: a fresh 8-K with NOTHING parsed (no guidance/revenue/EPS/buyback) is usually not earnings.
-            // Log it silently instead of sending an empty NEUTRAL alert. Set env EALERT_VERBOSE=1 to keep old behavior.
+            // Noise guard with safety override (P1-4): Item 2.02 (results of operations) ALWAYS alerts,
+            // even if parsing failed -- a real print in an odd format must never vanish silently.
             const nothingParsed = analysis.guidance === 'unknown' && parsed.revenue == null && parsed.eps == null && !parsed.buyback.mentions.length && !parsed.buyback.asr;
-            if (nothingParsed && process.env.EALERT_VERBOSE !== '1') {
+            const inEarningsWindow = sched?.when && Math.abs(sched.when.getTime() - Date.now()) < 2 * 3600e3;
+            if (nothingParsed && !isItem202(fresh.items) && !inEarningsWindow && process.env.EALERT_VERBOSE !== '1') {
               console.log(`${t} filing ${fresh.accessionNumber} (${fresh.form}, items: ${fresh.items || 'n/a'}) — nothing earnings-like parsed, suppressing alert`);
               continue;
             }
             const et = parsed.buyback.mentions.length || parsed.buyback.asr ? 'buyback-or-earnings' : 'earnings-or-material';
             const analogText = await findAnalogs({ ticker: t, group: entry.group, eventType: et, guidance: analysis.guidance, events: state.events }).catch(() => 'Historical analogs: unavailable');
-            const body = formatSummaryLines({
+            const parsedNote = analysis.parseConfidence === 'low' || analysis.parseConfidence === 'none'
+              ? `⚠️ We could only partially read this announcement (parse=${analysis.parseConfidence}) — the verdict may miss the main point. Read the filing.`
+              : null;
+            const body = laymanSummary({
               ticker: t, name: entry.name, analysis,
-              consensusUsed: entry.consensusEps != null ? 'pinned in watchlist.json' : consensus.eps != null ? 'Nasdaq calendar epsForecast (revenue still Unknown unless pinned)' : 'none available — surprises shown as Unknown',
-              filingUrl: fresh.url, analogText,
+              consensusUsed: entry.consensusEps != null ? 'expectations: your pinned numbers' : consensus.eps != null ? 'expectations: Nasdaq auto forecast for profit/share only (sales still Unknown unless you pin it)' : 'expectations: none recorded — surprises shown as Unknown',
+              filingUrl: fresh.url, analogText, itemCode: `${fresh.form} items=${fresh.items || 'n/a'}`, parsedConfidenceNote: parsedNote,
             });
             await notify(state, body, { kind: 'filing-result', ticker: t, form: fresh.form, accession: fresh.accessionNumber });
             state.events.push({
@@ -147,8 +217,9 @@ async function livePass(state, watchlist, cikMap) {
               eventDate: fresh.filingDate, form: fresh.form, eventType: et,
               announcementTime: `${fresh.filingDate} (EDGAR acceptance; wire may have crossed earlier)`,
               confirmationTime: null,
+              regime: benchHist.length ? regimeFor(benchHist, benchHist.length - 1) : 'unknown',
               features: { guidanceDirection: analysis.guidance, buybackKind: analysis.buyback.kind, revenueParsed: parsed.revenue, epsParsed: parsed.eps?.eps ?? null },
-              filingUrl: fresh.url, rulesVersion: '1.0',
+              filingUrl: fresh.url, rulesVersion: '2.0',
             });
             if (analysis.buyback.amount != null)
               state.baselines[t] = { authorization: analysis.buyback.amount, remaining: null, sharesOutstanding: null, asOfDate: fresh.filingDate, sourceUrl: fresh.url, resetReason: state.baselines[t]?.resetReason ?? null };
@@ -156,20 +227,21 @@ async function livePass(state, watchlist, cikMap) {
         }
       } catch (e) { console.warn(`${t} EDGAR check failed: ${e.message}`); }
     }
-    // --- 3) Big-move detection (balanced thresholds) ---
+    // --- 3) Big-move detection (balanced thresholds) + news-linked reasons (P2-9) ---
     try {
-      const det = await detectBigMove(entry, benchQuotes);
+      const { ownFilingToday, peerFilingToday } = await import('./bigmove.mjs');
+      const det = await detectBigMove(entry, benchQuotes, HEALTH);
       if (det.triggered) {
         const ep = state.episodes[t];
         const escalated = !ep || Math.abs(det.quote.dayChangePct ?? 0) >= Math.abs(ep.peakPctAbs ?? 0) + 0.02;
         if (escalated) {
-          const { ownFilingToday, peerFilingToday } = await import('./bigmove.mjs');
           const own = await ownFilingToday(t, cikMap).catch(() => null);
-          const peer = own ? null : await peerFilingToday(entry, watchlist, cikMap).catch(() => null);
-          let confidence = confidenceLabel({ ownFiling: own, excessVsBench: det.excessVsBench, excessVsSoxx: det.excessVsSoxx, group: entry.group });
-          if (!own && peer && confidence.startsWith('UNEXPLAINED'))
-            confidence = `LIKELY PEER-DRIVEN — ${peer.peer} filed ${peer.form} today (check supplier/customer link)`;
-          const text = formatBigMove({ entry, det, confidence, filingUrl: own?.url ?? peer?.url ?? null });
+          const newsLink = own ? null : findNewsLink(t, state.recentNews);
+          const peer = own || newsLink ? null : await peerFilingToday(entry, watchlist, cikMap, submissionsCache).catch(() => null);
+          let confidence = confidenceLabel({ ownFiling: own, excessVsBench: det.excessVsBench, excessVsSoxx: det.excessVsSoxx, group: entry.group, newsLink });
+          if (!own && !newsLink && peer && confidence.startsWith('UNEXPLAINED'))
+            confidence = `likely related to ${peer.peer} (they filed ${peer.form} today — check the supplier/customer link)`;
+          const text = laymanBigMove({ entry, det, confidence, filingUrl: own?.url ?? peer?.url ?? null, newsLink });
           await notify(state, text, { kind: 'big-move', ticker: t, triggers: det.triggers, confidence });
           state.episodes[t] = { startedAt: ep?.startedAt ?? new Date().toISOString(), peakPctAbs: Math.abs(det.quote.dayChangePct ?? 0), lastAlertedPctAbs: Math.abs(det.quote.dayChangePct ?? 0) };
         }
@@ -185,15 +257,19 @@ async function livePass(state, watchlist, cikMap) {
   // afterwards only alert on items published within the last 30 min (no trading on stale news).
   try {
     const seeding = !state.seenNews || Object.keys(state.seenNews).length === 0;
+    // P1-7: priority tickers every run; others rotate (6/run).
+    const priority = watchlist.filter((w) => PRIORITY_TICKERS.includes(w.ticker));
+    const rest = watchlist.filter((w) => !PRIORITY_TICKERS.includes(w.ticker));
     const PER_RUN = 6;
     const slice = [];
-    for (let i = 0; i < PER_RUN; i++) slice.push(watchlist[(state.newsCursor + i) % watchlist.length]);
-    state.newsCursor = (state.newsCursor + PER_RUN) % watchlist.length;
+    for (let i = 0; i < PER_RUN; i++) slice.push(rest[(state.newsCursor + i) % rest.length]);
+    state.newsCursor = (state.newsCursor + PER_RUN) % rest.length;
+    const checkList = [...priority, ...slice];
 
     const jobs = [];
-    for (const e of slice) jobs.push({ label: e.ticker, run: () => fetchGoogleNews(tickerQuery(e)) });
+    for (const e of checkList) jobs.push({ label: e.ticker, run: () => fetchGoogleNews(tickerQuery(e)) });
     for (const q of STANDING_QUERIES) jobs.push({ label: 'sector', run: () => fetchGoogleNews(q) });
-    jobs.push({ label: 'yahoo', run: () => fetchYahooHeadlines(slice.map((s) => s.ticker).join(',')) });
+    jobs.push({ label: 'yahoo', run: () => fetchYahooHeadlines(checkList.map((s) => s.ticker).join(',')) });
 
     for (const job of jobs) {
       let items = [];
@@ -205,11 +281,16 @@ async function livePass(state, watchlist, cikMap) {
         state.seenNews[key] = new Date().toISOString();
         const cls = classifyNews(item, watchlist);
         const rec = { item: { title: item.title, link: item.link, source: item.source, pubDate: item.pubDate?.toISOString() ?? null }, cls };
-        const freshEnough = !seeding && (!item.pubDate || Date.now() - item.pubDate.getTime() <= 30 * 60e3);
+        // P2-9: index every fresh classified headline for big-move reason linking.
+        state.recentNews = state.recentNews ?? [];
+        if (cls.materiality >= 2) state.recentNews.push({ at: new Date().toISOString(), title: item.title, source: item.source ?? null, link: item.link ?? null, tickers: cls.tickers, type: cls.type });
+        const isPriorityItem = cls.tickers.some((x) => PRIORITY_TICKERS.includes(x));
+        const freshWindowMs = isPriorityItem ? 45 * 60e3 : 30 * 60e3;
+        const freshEnough = !seeding && (!item.pubDate || Date.now() - item.pubDate.getTime() <= freshWindowMs);
         if (seeding || !freshEnough) {
           state.alertsLog.push({ at: new Date().toISOString(), kind: 'news-seeded', type: cls.type, materiality: cls.materiality, scope: cls.scope, title: item.title });
         } else if (cls.materiality >= 4) {
-          await notify(state, formatNewsAlert({ item: { ...item, pubDate: item.pubDate }, cls }), { kind: 'news-instant', ticker: cls.tickers[0] ?? null, type: cls.type, materiality: cls.materiality });
+          await notify(state, laymanNews({ item: { ...item, pubDate: item.pubDate }, cls }), { kind: 'news-instant', ticker: cls.tickers[0] ?? null, type: cls.type, materiality: cls.materiality });
         } else if (cls.materiality === 3) {
           state.newsQueue.push(rec);
           if (state.newsQueue.length > 40) state.newsQueue.splice(0, state.newsQueue.length - 40);
@@ -218,33 +299,60 @@ async function livePass(state, watchlist, cikMap) {
         }
       }
     }
-    // Prune seen-news older than 7 days (state stays small; dedupe window is plenty)
-    const cutoff = Date.now() - 7 * 864e5;
-    for (const k of Object.keys(state.seenNews)) if (new Date(state.seenNews[k]).getTime() < cutoff) delete state.seenNews[k];
+    pruneState(state);
 
     // Digest: flush queue when it reaches 5 items, or at least once per run if non-empty and >=1h since last digest
     const lastDigest = [...(state.alertsLog ?? [])].reverse().find((a) => a.kind === 'news-digest')?.at;
     const digestDue = state.newsQueue.length >= 5 || (state.newsQueue.length > 0 && (!lastDigest || Date.now() - new Date(lastDigest).getTime() > 3600e3));
     if (digestDue && state.newsQueue.length) {
       const items = state.newsQueue.splice(0, state.newsQueue.length).map((r) => ({ item: { ...r.item, pubDate: r.item.pubDate ? new Date(r.item.pubDate) : null }, cls: r.cls }));
-      await notify(state, formatDigest(items), { kind: 'news-digest', count: items.length });
+      await notify(state, laymanDigest(items), { kind: 'news-digest', count: items.length });
     }
-  } catch (e) { console.warn(`news layer failed (non-fatal): ${e.message}`); }
+  } catch (e) { console.warn(`news layer failed (non-fatal): ${e.message}`); HEALTH?.fail('news-layer', e); }
   const res = await resolveOutcomes(state.events).catch(() => ({ resolved: 0, pending: 0 }));
   if (res.resolved) console.log(`Resolved ${res.resolved} outcome windows.`);
+
+  // P3: degraded-health digest (max 1/day, only when something is actually broken)
+  try {
+    const lines = HEALTH.degradedLines();
+    const lastHealth = state.lastHealthDigestAt ? new Date(state.lastHealthDigestAt).getTime() : 0;
+    if (lines.length && Date.now() - lastHealth > 24 * 3600e3) {
+      await notify(state, laymanHealth(lines), { kind: 'health-digest', lines: lines.length });
+      state.lastHealthDigestAt = new Date().toISOString();
+    }
+  } catch {}
+  // Monthly accuracy scorecard
+  try {
+    const month = new Date().toISOString().slice(0, 7);
+    if (state.lastScorecardMonth !== month && (state.events ?? []).some((e) => e.outcomes?.[5] != null)) {
+      await notify(state, laymanScorecard(scorecard(state.events, state.audit)), { kind: 'scorecard-monthly', month });
+      state.lastScorecardMonth = month;
+    }
+  } catch {}
 }
 async function main() {
   const watchlist = loadWatchlist();
-  const state = loadState(STATE_PATH);
-  const cikMap = await tickerToCik().catch(() => new Map());
+  const { state, warning } = loadState(STATE_PATH);
+  HEALTH = makeHealth(state);
+  state.lastRunAt = new Date().toISOString();
+  if (warning && !DRY) {
+    // Visible degradation, once per distinct warning (dedupe by message).
+    const key = `state-warning|${warning}`;
+    if (alertOnce(state, key)) await notify(state, laymanHealth([`Saved alert memory had a problem: ${warning}. Continuing with backups or a fresh memory — some past alerts may repeat once.`]), { kind: 'state-warning', warning });
+  }
+  const cikMap = await tickerToCik().catch(() => { HEALTH.fail('edgar-tickers', new Error('unavailable')); return new Map(); });
+  if (cikMap.size) HEALTH.ok('edgar-tickers');
   const missingCik = watchlist.filter((w) => !cikMap.has(w.ticker)).map((w) => w.ticker);
   if (missingCik.length) console.warn(`CIK not found (SEC file accuracy not guaranteed — verify manually): ${missingCik.join(', ')}`);
 
   if (has('--simulate')) await simulate(optVal('--simulate'), state);
   else if (has('--backfill')) await backfill(state, watchlist, cikMap);
-  else if (has('--scorecard')) console.log(scorecard(state.events));
+  else if (has('--scorecard')) console.log(scorecard(state.events, state.audit));
+  else if (has('--audit-list')) auditList(state);
+  else if (has('--audit-mark')) auditMark(state, optVal('--audit-mark'), args[args.indexOf('--audit-mark') + 2]);
   else await livePass(state, watchlist, cikMap);
 
+  pruneState(state);
   if (!DRY) saveState(STATE_PATH, state);
   else console.log('[dry-run] state NOT saved');
 }

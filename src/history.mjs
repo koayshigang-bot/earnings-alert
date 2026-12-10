@@ -54,7 +54,7 @@ export async function findAnalogs({ ticker, group, eventType, guidance, events, 
     if (!isSame && !isPeer) continue;
     if (!stockCache.has(ev.ticker)) stockCache.set(ev.ticker, await getHistory(ev.ticker));
     const hist = stockCache.get(ev.ticker);
-    const row = { date: ev.eventDate, ticker: ev.ticker, excess: {} };
+    const row = { date: ev.eventDate, ticker: ev.ticker, excess: {}, regime: ev.regime ?? 'unknown' };
     for (const h of horizons) row.excess[h] = excessAt(hist, bench, ev.eventDate, h);
     (isSame ? same : peers).push(row);
   }
@@ -73,6 +73,8 @@ export async function findAnalogs({ ticker, group, eventType, guidance, events, 
   if (same.length) lines.push(`  ${summarize(same)}`);
   lines.push(`Peer group '${group}' (n=${peers.length}):`);
   if (peers.length) lines.push(`  ${summarize(peers)}`);
+  const regimes = [...new Set([...same, ...peers].map((r) => r.regime))].filter((r) => r !== 'unknown');
+  if (regimes.length) lines.push(`  Regimes covered: ${regimes.join(', ')} (mismatched regimes weaken the comparison)`);
   if (!same.length && !peers.length) lines.push('  No comparable prior events in ledger yet — run --backfill');
   return lines.join('\n');
 }
@@ -96,16 +98,38 @@ export async function resolveOutcomes(events, benchTicker = 'SOXX') {
   return { resolved, pending };
 }
 
-export function scorecard(events) {
+// Gap sanity check (P2-11): flag absurd overnight gaps that suggest an unadjusted split/spin.
+export function findSuspiciousGaps(hist, threshold = 0.3) {
+  const gaps = [];
+  for (let i = 1; i < (hist?.length ?? 0); i++) {
+    const c = pctChange(hist[i].close, hist[i - 1].close);
+    if (c != null && Math.abs(c) > threshold) gaps.push({ date: hist[i].date, pct: c });
+  }
+  return gaps;
+}
+
+// Regime stamp for new events (P2-11): bench trend over prior 60 sessions + volatility bucket.
+export function regimeFor(benchHist, atIndex) {
+  if (!benchHist || atIndex == null || atIndex < 60) return 'unknown';
+  const up = pctChange(benchHist[atIndex].close, benchHist[atIndex - 60].close);
+  const trend = up == null ? 'unknown' : up > 0.03 ? 'bench-uptrend' : up < -0.03 ? 'bench-downtrend' : 'bench-flat';
+  return trend;
+}
+
+export function scorecard(events, audit = {}) {
   const rows = (events ?? []).filter((e) => e.outcomes?.[5] != null);
   if (!rows.length) return 'Accuracy scorecard: no resolved T+5 events yet.';
   const correct = rows.filter((e) => (e.features?.guidanceDirection === 'raised' ? e.outcomes[5] > 0 : e.features?.guidanceDirection === 'lowered' ? e.outcomes[5] < 0 : null)).filter((e) => e != null);
   const dirRows = rows.filter((e) => ['raised', 'lowered'].includes(e.features?.guidanceDirection));
   const dirCorrect = dirRows.filter((e) => (e.features.guidanceDirection === 'raised') === (e.outcomes[5] > 0)).length;
+  const marks = Object.values(audit ?? {});
+  const audited = marks.filter((m) => m === 'correct' || m === 'wrong').length;
+  const auditedCorrect = marks.filter((m) => m === 'correct').length;
   return [
     'Accuracy scorecard (guidance-direction vs T+5 excess vs SOXX):',
     `Resolved events: ${rows.length}`,
     `Direction correct: ${dirRows.length ? `${dirCorrect}/${dirRows.length}` : 'n/a (no raised/lowered samples)'}`,
-    `Note: ${correct.length ? '' : ''}classification accuracy needs manual filing audit — price direction alone does not prove extraction was right.`,
+    audited ? `Manually audited classifications: ${auditedCorrect}/${audited} correct (your --audit-mark verdicts)` : 'Manually audited classifications: none yet — run --audit-list, then --audit-mark KEY correct|wrong (price direction alone does not prove extraction was right)',
+    `Note: ${correct.length ? '' : ''}classification accuracy needs manual filing audit.`,
   ].join('\n');
 }

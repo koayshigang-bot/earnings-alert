@@ -67,16 +67,34 @@ const RULES = [
 
 const RUMOR = /(rumor|report(ed|s)? (that|to)|sources? (say|tell|familiar)|according to people|may (buy|acquire|merge)|could (buy|acquire|merge)|exploring)/i;
 const NUMBERS = /(\$[\d.]+ ?(billion|million)|[\d.]+ ?%|\d+(\.\d+)? ?(billion|million))/i;
+// P1-6: denials negate the headline claim -- score as neutral, never bullish/bearish on the rumor alone.
+const DENIAL = /(denie[sd]?|no plans to|no intention to|not (planning|considering)|false (report|rumor)|dismiss(es|ed) (report|rumor))/i;
+// Source tiers: wire/official > major outlets > everything else. Tier affects CONFIDENCE, not materiality by itself.
+const TIER1 = /(reuters|associated press|\bAP\b|bloomberg|company|press release|sec filing)/i;
+const TIER2 = /(cnbc|wsj|wall street journal|financial times|barron|marketwatch|yahoo finance|investing\.com|seeking alpha)/i;
+// Common words that must never match a ticker by first-word name matching.
+const NAME_STOPWORDS = new Set(['arm', 'apple', 'meta', 'broadcom', 'intel', 'oracle']);
+const tickerBoundaries = (t) => new RegExp(`(^|[^A-Za-z0-9])\\$?${t}([^A-Za-z0-9]|$)`);
+
+export function matchTickers(item, watchlist) {
+  const text = `${item.title} ${item.description ?? ''}`;
+  const low = text.toLowerCase();
+  const matched = [];
+  for (const w of watchlist) {
+    const fullNameHit = (w.name ?? '').length > 3 && low.includes(w.name.toLowerCase());
+    const cashtagHit = new RegExp(`\\$${w.ticker}\\b`).test(text);
+    const titleTickerHit = w.ticker.length >= 3 && new RegExp(`\\b${w.ticker}\\b`).test(item.title);
+    const firstWord = (w.name ?? '').toLowerCase().split(' ')[0];
+    const nameHit = firstWord.length > 3 && !NAME_STOPWORDS.has(firstWord) && low.includes(firstWord);
+    if (fullNameHit || cashtagHit || titleTickerHit || nameHit) matched.push(w.ticker);
+    else if (tickerBoundaries(w.ticker).test(text)) matched.push(w.ticker);
+  }
+  return matched;
+}
 
 export function classifyNews(item, watchlist) {
   const text = `${item.title} ${item.description ?? ''}`;
-  const matchedTickers = [];
-  for (const w of watchlist) {
-    const firstName = (w.name ?? '').toLowerCase().split(' ')[0];
-    const nameHit = firstName.length > 2 && text.toLowerCase().includes(firstName);
-    const tickerHit = new RegExp(`\\b${w.ticker}\\b`).test(item.title);
-    if (tickerHit || nameHit) matchedTickers.push(w.ticker);
-  }
+  const matchedTickers = matchTickers(item, watchlist);
   let best = null;
   for (const rule of RULES) {
     const hit = rule.patterns.find((p) => p.test(text));
@@ -84,21 +102,29 @@ export function classifyNews(item, watchlist) {
   }
   const isRumor = RUMOR.test(text);
   const hasNumbers = NUMBERS.test(text);
+  const denied = DENIAL.test(text);
 
   let type = best?.rule.type ?? 'general';
-  let direction = best?.rule.dir(text) ?? 'neutral';
+  let direction = denied ? 'neutral' : (best?.rule.dir(text) ?? 'neutral');
   let materiality = best?.rule.base ?? 1;
   if (hasNumbers) materiality += 1;
+  if (denied) { materiality = Math.min(materiality, 2); }
   if (isRumor) materiality = Math.min(materiality, 2); // unverified claims capped -- this is where fake pumps live
   if (type === 'product-launch' && !hasNumbers) materiality = 1;
   if (type === 'analyst' && !hasNumbers) materiality = Math.min(materiality, 2);
   materiality = Math.max(1, Math.min(5, materiality));
 
+  // Confidence is SEPARATE from materiality (P1-6).
+  const tier = TIER1.test(item.source ?? '') || TIER1.test(item.title) ? 1 : TIER2.test(item.source ?? '') ? 2 : 3;
+  const confidence = denied ? 'low (denied)' : isRumor ? 'low (rumor)' : tier === 1 ? 'high' : tier === 2 ? 'medium' : 'low';
+
   const scope = matchedTickers.length ? matchedTickers.join(',') : (type === 'macro' || type === 'policy-trade' ? 'SECTOR/MACRO' : 'UNMATCHED');
   return {
     type, direction, materiality, scope,
     tickers: matchedTickers,
-    unverified: isRumor,
+    unverified: isRumor || denied,
+    denied,
+    confidence,
     hasNumbers,
     cue: best?.cue ?? 'no strong keyword match',
     source: item.source || 'unknown source',

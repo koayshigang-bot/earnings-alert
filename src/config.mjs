@@ -31,6 +31,8 @@ export const config = {
   move: { pctAbs: 0.035, excessAbs: 0.025, volumeMultiple: 2.0 },
   benchmarks: ['SPY', 'SOXX'],
   // GitHub cron drifts 5-15 min: fire on window entry, not exact T-minus points.
-  preAlertWindowsMin: [30, 15, 5],
+  preAlertWindowsMin: [60, 30, 10, 2],
   resultWatchHours: 4,
+  // P1-7: these tickers get news-checked every run; the rest rotate.
+  priorityTickers: ['MU', 'SNDK', 'NVDA', 'INTC', 'TSLA', 'AMD', 'AVGO', 'TSM'],
 };

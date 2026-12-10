@@ -15,14 +15,14 @@ export function assumedTime(dateIso, slot) {
   return new Date(`${dateIso}T${String(hour).padStart(2, '0')}:00:00Z`);
 }
 
-export async function resolveSchedule(entry, todayIso) {
+export async function resolveSchedule(entry, todayIso, health = null) {
   if (entry.expectedDate) {
     const d = new Date(entry.expectedDate);
     if (!Number.isNaN(d.getTime()))
       return { when: d, source: 'manual-pin', assumed: false, epsForecast: null, noOfEsts: null };
   }
   try {
-    const rows = await fetchEarningsCalendar(todayIso);
+    const rows = await fetchEarningsCalendar(todayIso, health);
     const hit = rows.find((r) => r.symbol === entry.ticker);
     if (hit) {
       const slot = hit.time === 'time-pre-market' ? 'pre' : 'after';

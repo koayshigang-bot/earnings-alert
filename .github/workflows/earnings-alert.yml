@@ -8,12 +8,14 @@ on:
   schedule:
     # Mon-Fri 12:00-22:00 UTC every 5 min (~covers EST+EDT US sessions; US pre/post included at edges)
     - cron: '*/5 12-22 * * 1-5'
+    # Monthly keep-alive (resets GitHub's 60-day schedule-disable clock in public repos)
+    - cron: '17 3 1 * *'
   workflow_dispatch:
     inputs:
       mode:
-        description: 'dry-run | live | simulate | scorecard'
+        description: 'dry-run | live | simulate | scorecard | audit-list'
         type: choice
-        options: [dry-run, live, simulate, scorecard]
+        options: [dry-run, live, simulate, scorecard, audit-list]
         default: dry-run
 
 concurrency:
@@ -21,7 +23,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write # only used to push data/state.json back to the `state` branch (durable memory)
 
 jobs:
   alert:
@@ -34,8 +36,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Restore state (alerted keys, baselines, episodes, ledger)
-        uses: actions/cache/restore@v4
+      - name: Restore state from `state` branch (primary) / cache (fallback)
+        run: |
+          if git fetch --depth 1 origin state 2>/dev/null && git checkout FETCH_HEAD -- data/state.json 2>/dev/null; then
+            echo "state restored from state branch"
+          else
+            echo "no state branch file yet - will seed from cache or fresh"
+          fi
+        continue-on-error: true
+
+      - uses: actions/cache/restore@v4
+        id: cache-restore
         with:
           path: data/state.json
           key: earnings-state-${{ github.run_id }}
@@ -49,15 +60,29 @@ jobs:
       - name: Run
         run: |
           case "${{ github.event.inputs.mode || 'live' }}" in
-            dry-run)   node src/main.mjs --dry-run ;;
-            simulate)  node src/main.mjs --simulate MU ;; # manual only: sends real Telegram if secrets set, else console
-            scorecard) node src/main.mjs --scorecard ;;
-            *)         node src/main.mjs ;;
+            dry-run)    node src/main.mjs --dry-run ;;
+            simulate)   node src/main.mjs --simulate MU ;; # manual only: sends real Telegram if secrets set, else console
+            scorecard)  node src/main.mjs --scorecard ;;
+            audit-list) node src/main.mjs --audit-list ;;
+            *)          node src/main.mjs ;;
           esac
 
-      - name: Save state
+      - name: Save state to cache (fallback)
         if: github.event.inputs.mode != 'dry-run' && github.event.inputs.mode != 'simulate'
         uses: actions/cache/save@v4
         with:
           path: data/state.json
           key: earnings-state-${{ github.run_id }}
+
+      - name: Persist state to `state` branch (primary, survives cache eviction)
+        if: github.event.inputs.mode != 'dry-run' && github.event.inputs.mode != 'simulate' && hashFiles('data/state.json') != ''
+        run: |
+          git config user.name "earnings-alert bot"
+          git config user.email "bot@users.noreply.github.com"
+          mkdir -p /tmp/statebranch/data
+          cp data/state.json /tmp/statebranch/data/state.json
+          cd /tmp/statebranch
+          git init -q -b state
+          git add data/state.json
+          git commit -qm "state $(date -u +%Y-%m-%dT%H:%M:%SZ) run ${{ github.run_id }}" || echo "state unchanged"
+          git push -q "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" state --force

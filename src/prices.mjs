@@ -25,66 +25,79 @@ const num = (s) => {
   return Number.isFinite(n) ? n : null;
 };
 
-// Live quote: { price, prevClose, dayChangePct, volume, time } -- null if source unavailable.
-export async function fetchQuote(ticker, warmupOnly = false) {
+// Live quote: { price, dayChangePct, volume, time, source } -- null if source unavailable.
+// Optional `health` (src/health.mjs): successes/failures recorded; open breakers are skipped.
+export async function fetchQuote(ticker, health = null) {
+  const name = 'nasdaq-quote';
+  if (health?.isOpen(name)) return null;
   const j = await getJsonSafe(
     `https://api.nasdaq.com/api/quote/${encodeURIComponent(ticker)}/info?assetclass=stocks`
   );
   const p = j?.data?.primaryData;
-  if (!p) return null;
+  if (!p) { health?.fail(name, new Error('empty nasdaq payload')); return null; }
+  health?.ok(name);
   return {
     price: num(p.lastSalePrice),
     dayChangePct: num(p.percentageChange) != null ? num(p.percentageChange) / 100 : null,
-    volume: null, // Nasdaq info payload has no reliable volume here; Yahoo meta used instead in fetchQuoteYahoo
+    volume: null,
     time: p.time != null ? String(p.time) : null,
+    source: name,
   };
 }
 
-// Yahoo quote fallback (regular market price + volume + market time).
-export async function fetchQuoteYahoo(ticker) {
+export async function fetchQuoteYahoo(ticker, health = null) {
+  const name = 'yahoo-quote';
+  if (health?.isOpen(name)) return null;
   const j = await getJsonSafe(
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=1d`
   );
   const meta = j?.chart?.result?.[0]?.meta;
-  if (!meta || meta.regularMarketPrice == null) return null;
+  if (!meta || meta.regularMarketPrice == null) { health?.fail(name, new Error('empty yahoo meta')); return null; }
+  health?.ok(name);
   const prev = meta.chartPreviousClose ?? meta.previousClose;
   return {
     price: meta.regularMarketPrice,
     dayChangePct: prev ? meta.regularMarketPrice / prev - 1 : null,
     volume: meta.regularMarketVolume ?? null,
     time: meta.regularMarketTime ? new Date(meta.regularMarketTime * 1000).toISOString() : null,
+    source: name,
   };
 }
 
-// CNBC quote (tested 200 on 2026-12-11) — fallback when Yahoo/Nasdaq both fail.
-export async function fetchQuoteCnbc(ticker) {
+export async function fetchQuoteCnbc(ticker, health = null) {
+  const name = 'cnbc-quote';
+  if (health?.isOpen(name)) return null;
   const j = await getJsonSafe(
     `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(ticker)}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json`
   );
   const q = j?.FormattedQuoteResult?.FormattedQuote?.[0];
-  if (!q) return null;
-  const price = num(q.last);
+  if (!q) { health?.fail(name, new Error('empty cnbc payload')); return null; }
+  health?.ok(name);
   const chgPct = num(q.change_pct);
   return {
-    price,
+    price: num(q.last),
     dayChangePct: chgPct != null ? chgPct / 100 : null,
     volume: num(q.volume),
     time: q.last_time ? String(q.last_time) : null,
+    source: name,
   };
 }
 
-export async function fetchBestQuote(ticker) {
-  return (await fetchQuoteYahoo(ticker)) ?? (await fetchQuote(ticker)) ?? (await fetchQuoteCnbc(ticker));
+export async function fetchBestQuote(ticker, health = null) {
+  return (await fetchQuoteYahoo(ticker, health)) ?? (await fetchQuote(ticker, health)) ?? (await fetchQuoteCnbc(ticker, health));
 }
 
 // Daily history: [{ date: 'YYYY-MM-DD', close, volume }] ascending. Yahoo returns adjusted closes -- split-aware.
 // WARNING: spin-offs (SNDK/WDC) are NOT retroactively adjusted by Yahoo the way splits are; callers must reset baselines there.
-export async function fetchDailyHistory(ticker, range = '3y') {
+export async function fetchDailyHistory(ticker, range = '3y', health = null) {
+  const name = 'yahoo-history';
+  if (health?.isOpen(name)) return [];
   const j = await getJsonSafe(
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=${range}`
   );
   const r = j?.chart?.result?.[0];
-  if (!r?.timestamp) return [];
+  if (!r?.timestamp) { health?.fail(name, new Error('empty history')); return []; }
+  health?.ok(name);
   const closes = r.indicators?.quote?.[0]?.close ?? [];
   const volumes = r.indicators?.quote?.[0]?.volume ?? [];
   const adj = r.indicators?.adjclose?.[0]?.close ?? closes;
@@ -98,9 +111,13 @@ export async function fetchDailyHistory(ticker, range = '3y') {
 }
 
 // Nasdaq earnings calendar: [{ symbol, name, date, epsForecast, noOfEsts, fiscalQuarterEnding }]
-export async function fetchEarningsCalendar(dateIso) {
+export async function fetchEarningsCalendar(dateIso, health = null) {
+  const name = 'nasdaq-calendar';
+  if (health?.isOpen(name)) return [];
   const j = await getJsonSafe(`https://api.nasdaq.com/api/calendar/earnings?date=${dateIso}`);
-  const rows = j?.data?.rows ?? [];
+  if (!j?.data?.rows) { health?.fail(name, new Error('calendar unavailable')); return []; }
+  health?.ok(name);
+  const rows = j.data.rows;
   return rows.map((r) => ({
     symbol: String(r.symbol ?? '').toUpperCase(),
     name: r.name ?? '',

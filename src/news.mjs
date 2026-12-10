@@ -61,6 +61,9 @@ export async function fetchYahooHeadlines(ticker) {
   return parseRss(await res.text());
 }
 
+// Priority tickers checked EVERY run (P1-7); the rest rotate.
+export const PRIORITY_TICKERS = ['MU', 'SNDK', 'NVDA', 'INTC', 'TSLA', 'AMD', 'AVGO', 'TSM'];
+
 // Standing queries checked every run (sector/macro/policy that move the whole watchlist).
 export const STANDING_QUERIES = [
   '(Nvidia OR Micron OR AMD OR Broadcom OR TSMC) when:1d',

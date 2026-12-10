@@ -18,10 +18,10 @@ function expectedPaceVolume(hist, quoteTimeIso) {
   return avg20 * frac;
 }
 
-export async function detectBigMove(entry, benchQuotes) {
-  const q = await fetchBestQuote(entry.ticker);
+export async function detectBigMove(entry, benchQuotes, health = null) {
+  const q = await fetchBestQuote(entry.ticker, health);
   if (!q || q.price == null) return { triggered: false, reason: 'no-quote' };
-  const hist = await fetchDailyHistory(entry.ticker, '3mo');
+  const hist = await fetchDailyHistory(entry.ticker, '3mo', health);
   const triggers = [];
   let excess = null, benchUsed = null, excessVsSoxx = null;
   for (const b of config.benchmarks) {
@@ -81,13 +81,20 @@ export async function ownFilingToday(ticker, cikMap) {
   }
 }
 
-export function confidenceLabel({ ownFiling, excessVsBench, excessVsSoxx, group }) {
+export function confidenceLabel({ ownFiling, excessVsBench, excessVsSoxx, group, newsLink = null }) {
   const isSemi = ['semis', 'semis-foreign'].includes(group ?? '');
   if (ownFiling) return 'CONFIRMED — own-company filing today (read it)';
+  if (newsLink) return 'NEWS-LINKED — a fresh headline on this ticker appeared around the move (temporal match, not proof of cause)';
   if (isSemi && excessVsSoxx != null && Math.abs(excessVsSoxx) < 0.01)
     return 'SECTOR-DRIVEN — semis/SOXX moved the same way, stock-specific excess <1%';
   if (excessVsBench != null && Math.abs(excessVsBench) < 0.01) return 'LIKELY SECTOR/MACRO — stock tracked benchmark';
   return 'UNEXPLAINED — no verified reason found yet (never guess); check wires + peer filings';
+}
+
+// P2-9: find a recent headline (last 2h) naming this ticker in the state news index.
+export function findNewsLink(ticker, recentNews, withinMs = 2 * 3600e3, now = Date.now()) {
+  return (recentNews ?? []).filter((n) => n.tickers?.includes(ticker) && now - new Date(n.at).getTime() <= withinMs)
+    .sort((a, b) => new Date(b.at) - new Date(a.at))[0] ?? null;
 }
 
 export function formatBigMove({ entry, det, confidence, filingUrl }) {

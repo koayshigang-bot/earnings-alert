@@ -1,5 +1,6 @@
 // Classification + verdict. Guidance direction OUTWEIGHS headline surprise (beat+guide-down is bearish).
 // Buyback classification compares against stored baseline -- this is what separates NEW news from a recycled headline.
+import { laymanSummary } from './layman.mjs';
 
 export function surprisePct(actual, expected) {
   if (actual == null || expected == null || expected === 0) return null;
@@ -10,6 +11,8 @@ export function classifyBuyback(extracted, baseline) {
   const amt = extracted.mentions?.[0]?.amount ?? null;
   const hasBaseline = baseline?.authorization != null;
   if (extracted.asr) return { kind: 'asr', amount: amt, note: 'Accelerated share repurchase mentioned' };
+  if (amt == null && extracted.remainingAuthorization != null)
+    return { kind: 'remaining-disclosed', amount: null, remaining: extracted.remainingAuthorization, note: `Remaining authorization disclosed: $${(extracted.remainingAuthorization / 1e9).toFixed(1)}B` };
   if (amt == null && !extracted.executed) return { kind: 'none', amount: null, note: 'No buyback amount parsed' };
   if (extracted.executed && amt == null)
     return { kind: 'execution-confirmed', amount: null, note: 'Repurchase execution language present, amount not parsed' };
@@ -44,6 +47,7 @@ export function analyze({ parsed, consensus, baseline }) {
   if (buyback.kind === 'increased' || buyback.kind === 'new') { good.push(`Buyback ${buyback.kind}: ${buyback.note}`); materiality = Math.max(materiality, 3); }
   if (buyback.kind === 'stale-repeat') bad.push(`Buyback headline appears STALE: ${buyback.note}`);
   if (buyback.kind === 'execution-confirmed') good.push(`Buyback execution confirmed: ${buyback.note}`);
+  if (buyback.kind === 'remaining-disclosed') good.push(`Buyback: ${buyback.note}`);
   if (buyback.kind === 'asr') { good.push('ASR (accelerated share repurchase) mentioned'); materiality = Math.max(materiality, 4); }
 
   if (parsed.margin === 'expanded') good.push('Margin expanded');
@@ -56,21 +60,10 @@ export function analyze({ parsed, consensus, baseline }) {
   if ((revSurp != null && Math.abs(revSurp) > 0.05) || (epsSurp != null && Math.abs(epsSurp) > 0.1)) materiality = Math.max(materiality, 4);
   if (guidance === 'unknown' && revSurp == null && epsSurp == null) materiality = 1;
 
-  return { verdict, materiality, revSurprise: revSurp, epsSurprise: epsSurp, guidance, buyback, good, bad, unknown };
+  return { verdict, materiality, revSurprise: revSurp, epsSurprise: epsSurp, guidance, buyback, good, bad, unknown, parseConfidence: parsed.confidence ?? 'none' };
 }
 
 export function formatSummaryLines({ ticker, name, analysis, consensusUsed, filingUrl, analogText }) {
-  const L = [];
-  L.push(`${ticker} (${name ?? ''}) — filing detected`);
-  L.push(`Verdict: ${analysis.verdict.toUpperCase()} | Materiality: ${analysis.materiality}/5`);
-  L.push(`Guidance: ${analysis.guidance}`);
-  L.push(`Buyback: ${analysis.buyback.kind} — ${analysis.buyback.note}`);
-  if (consensusUsed) L.push(`Consensus used: ${consensusUsed}`);
-  if (analysis.good.length) L.push(`Good:\n- ${analysis.good.join('\n- ')}`);
-  if (analysis.bad.length) L.push(`Bad:\n- ${analysis.bad.join('\n- ')}`);
-  if (analysis.unknown.length) L.push(`Unknown (verify in filing):\n- ${analysis.unknown.join('\n- ')}`);
-  if (analogText) L.push(analogText);
-  if (filingUrl) L.push(`Source: ${filingUrl}`);
-  L.push('Not financial advice. Verify guidance + Item 703 in the filing before acting.');
-  return L.join('\n');
+  // Layman wording is centralized in src/layman.mjs; this keeps the old export for compatibility.
+  return laymanSummary({ ticker, name, analysis, filingUrl, analogText, consensusUsed });
 }
