@@ -1,0 +1,63 @@
+# Earnings + big-move alerts. One pass = one invocation; state persists via actions/cache.
+# COST: public repo = free standard runners. Private repo = metered ($0.006/min Linux);
+#   the windowed cron below (~48 runs/day) fits the free private quota; 24/7 every-5-min would NOT.
+# NOTE: GitHub cron is UTC and can drift 5-15 min under load -> "T-5" is a window, best effort.
+name: earnings-alert
+
+on:
+  schedule:
+    # Mon-Fri 12:00-22:00 UTC every 5 min (~covers EST+EDT US sessions; US pre/post included at edges)
+    - cron: '*/5 12-22 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'dry-run | live | simulate | scorecard'
+        type: choice
+        options: [dry-run, live, simulate, scorecard]
+        default: dry-run
+
+concurrency:
+  group: earnings-alert
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore state (alerted keys, baselines, episodes, ledger)
+        uses: actions/cache/restore@v4
+        with:
+          path: data/state.json
+          key: earnings-state-${{ github.run_id }}
+          restore-keys: earnings-state-
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Run
+        run: |
+          case "${{ github.event.inputs.mode || 'live' }}" in
+            dry-run)   node src/main.mjs --dry-run ;;
+            simulate)  node src/main.mjs --simulate MU ;; # manual only: sends real Telegram if secrets set, else console
+            scorecard) node src/main.mjs --scorecard ;;
+            *)         node src/main.mjs ;;
+          esac
+
+      - name: Save state
+        if: github.event.inputs.mode != 'dry-run' && github.event.inputs.mode != 'simulate'
+        uses: actions/cache/save@v4
+        with:
+          path: data/state.json
+          key: earnings-state-${{ github.run_id }}

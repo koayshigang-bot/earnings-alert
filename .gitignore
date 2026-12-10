@@ -1,0 +1,8 @@
+node_modules/
+.env
+.env.*
+!.env.example
+# Runtime state (GitHub Actions caches this; local runs keep it here)
+data/state.json
+data/prices/
+*.log

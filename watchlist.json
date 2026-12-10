@@ -1,0 +1,31 @@
+{
+  "comment": "Curated 26-ticker tech/AI watchlist. consensusRevenue/consensusEps = YOUR pinned estimates (manual override beats any auto-fetch; leave null = Unknown). expectedDate pins a known earnings date/time in ET ISO (e.g. 2026-12-16T16:00:00-05:00) when the calendar feed is unavailable. priorGuidance = free text from the last print. SPCX excluded in v1 until its listed entity/exchange/CIK is verified.",
+  "tickers": [
+    { "ticker": "MU",   "name": "Micron",                   "group": "semis",         "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "SNDK", "name": "SanDisk",                  "group": "semis",         "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "NVDA", "name": "NVIDIA",                   "group": "semis",         "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "INTC", "name": "Intel",                    "group": "semis",         "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "TSLA", "name": "Tesla",                    "group": "ev",            "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "AMD",  "name": "Advanced Micro Devices",   "group": "semis",         "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "AVGO", "name": "Broadcom",                 "group": "semis",         "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "TSM",  "name": "Taiwan Semiconductor ADR", "group": "semis-foreign", "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "MRVL", "name": "Marvell",                  "group": "semis",         "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "ARM",  "name": "Arm Holdings ADR",         "group": "semis-foreign", "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "QCOM", "name": "Qualcomm",                 "group": "semis",         "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "AMAT", "name": "Applied Materials",        "group": "semis",         "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "LRCX", "name": "Lam Research",             "group": "semis",         "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "KLAC", "name": "KLA Corp",                 "group": "semis",         "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "WDC",  "name": "Western Digital",          "group": "semis",         "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "STX",  "name": "Seagate",                  "group": "semis",         "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "MSFT", "name": "Microsoft",                "group": "hyperscaler",   "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "GOOGL","name": "Alphabet",                 "group": "hyperscaler",   "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "AMZN", "name": "Amazon",                   "group": "hyperscaler",   "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "META", "name": "Meta",                     "group": "hyperscaler",   "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "ORCL", "name": "Oracle",                   "group": "hyperscaler",   "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "SMCI", "name": "Super Micro Computer",     "group": "ai-infra",      "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "DELL", "name": "Dell Technologies",        "group": "ai-infra",      "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "ANET", "name": "Arista Networks",          "group": "ai-infra",      "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "CRWD", "name": "CrowdStrike",              "group": "software",      "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null },
+    { "ticker": "PANW", "name": "Palo Alto Networks",       "group": "software",      "consensusRevenue": null, "consensusEps": null, "priorGuidance": null, "expectedDate": null }
+  ]
+}

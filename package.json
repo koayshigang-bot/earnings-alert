@@ -1,0 +1,15 @@
+{
+  "name": "earnings-alert",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Free earnings, buyback, big-move and historical-analog alerts for a curated tech watchlist. SEC EDGAR + Nasdaq/Yahoo (best effort) -> Telegram. Not financial advice.",
+  "scripts": {
+    "start": "node src/main.mjs",
+    "dry-run": "node src/main.mjs --dry-run",
+    "simulate": "node src/main.mjs --simulate MU --dry-run",
+    "backfill": "node src/main.mjs --backfill",
+    "test": "node --test test/analyze.test.mjs"
+  },
+  "engines": { "node": ">=20" }
+}
