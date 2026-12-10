@@ -12,6 +12,8 @@ import { analyze, formatSummaryLines } from './analyze.mjs';
 import { findAnalogs, resolveOutcomes, scorecard } from './history.mjs';
 import { detectBigMove, confidenceLabel, formatBigMove } from './bigmove.mjs';
 import { fetchBestQuote } from './prices.mjs';
+import { fetchGoogleNews, fetchYahooHeadlines, headlineKey, STANDING_QUERIES, tickerQuery } from './news.mjs';
+import { classifyNews, formatNewsAlert, formatDigest } from './news-analysis.mjs';
 
 loadDotEnv();
 const args = process.argv.slice(2);
@@ -176,6 +178,58 @@ async function livePass(state, watchlist, cikMap) {
       }
     } catch (e) { console.warn(`${t} big-move check failed: ${e.message}`); }
   }
+  // --- 4) ALL-NEWS layer: rotating watchlist checks + standing sector/macro queries ---
+  // Rotation: ~6 tickers/run -> full 26 sweep in ~25 min at 5-min cadence. Standing queries run every pass.
+  // Scoring: materiality >=4 = instant Telegram; ==3 = queued digest; <=2 = logged only. Rumor-capped items can never exceed 2.
+  // FIRST-RUN SEEDING: empty seenNews would flood Telegram with a day of backlog. Seed silently;
+  // afterwards only alert on items published within the last 30 min (no trading on stale news).
+  try {
+    const seeding = !state.seenNews || Object.keys(state.seenNews).length === 0;
+    const PER_RUN = 6;
+    const slice = [];
+    for (let i = 0; i < PER_RUN; i++) slice.push(watchlist[(state.newsCursor + i) % watchlist.length]);
+    state.newsCursor = (state.newsCursor + PER_RUN) % watchlist.length;
+
+    const jobs = [];
+    for (const e of slice) jobs.push({ label: e.ticker, run: () => fetchGoogleNews(tickerQuery(e)) });
+    for (const q of STANDING_QUERIES) jobs.push({ label: 'sector', run: () => fetchGoogleNews(q) });
+    jobs.push({ label: 'yahoo', run: () => fetchYahooHeadlines(slice.map((s) => s.ticker).join(',')) });
+
+    for (const job of jobs) {
+      let items = [];
+      try { items = await job.run(); } catch (e) { console.warn(`news ${job.label} failed: ${e.message}`); continue; }
+      for (const item of items) {
+        if (item.pubDate && Date.now() - item.pubDate.getTime() > 26 * 3600e3) continue; // >26h old: stale
+        const key = headlineKey(item.title);
+        if (state.seenNews[key]) continue;
+        state.seenNews[key] = new Date().toISOString();
+        const cls = classifyNews(item, watchlist);
+        const rec = { item: { title: item.title, link: item.link, source: item.source, pubDate: item.pubDate?.toISOString() ?? null }, cls };
+        const freshEnough = !seeding && (!item.pubDate || Date.now() - item.pubDate.getTime() <= 30 * 60e3);
+        if (seeding || !freshEnough) {
+          state.alertsLog.push({ at: new Date().toISOString(), kind: 'news-seeded', type: cls.type, materiality: cls.materiality, scope: cls.scope, title: item.title });
+        } else if (cls.materiality >= 4) {
+          await notify(state, formatNewsAlert({ item: { ...item, pubDate: item.pubDate }, cls }), { kind: 'news-instant', ticker: cls.tickers[0] ?? null, type: cls.type, materiality: cls.materiality });
+        } else if (cls.materiality === 3) {
+          state.newsQueue.push(rec);
+          if (state.newsQueue.length > 40) state.newsQueue.splice(0, state.newsQueue.length - 40);
+        } else {
+          state.alertsLog.push({ at: new Date().toISOString(), kind: 'news-logged', type: cls.type, materiality: cls.materiality, scope: cls.scope, title: item.title });
+        }
+      }
+    }
+    // Prune seen-news older than 7 days (state stays small; dedupe window is plenty)
+    const cutoff = Date.now() - 7 * 864e5;
+    for (const k of Object.keys(state.seenNews)) if (new Date(state.seenNews[k]).getTime() < cutoff) delete state.seenNews[k];
+
+    // Digest: flush queue when it reaches 5 items, or at least once per run if non-empty and >=1h since last digest
+    const lastDigest = [...(state.alertsLog ?? [])].reverse().find((a) => a.kind === 'news-digest')?.at;
+    const digestDue = state.newsQueue.length >= 5 || (state.newsQueue.length > 0 && (!lastDigest || Date.now() - new Date(lastDigest).getTime() > 3600e3));
+    if (digestDue && state.newsQueue.length) {
+      const items = state.newsQueue.splice(0, state.newsQueue.length).map((r) => ({ item: { ...r.item, pubDate: r.item.pubDate ? new Date(r.item.pubDate) : null }, cls: r.cls }));
+      await notify(state, formatDigest(items), { kind: 'news-digest', count: items.length });
+    }
+  } catch (e) { console.warn(`news layer failed (non-fatal): ${e.message}`); }
   const res = await resolveOutcomes(state.events).catch(() => ({ resolved: 0, pending: 0 }));
   if (res.resolved) console.log(`Resolved ${res.resolved} outcome windows.`);
 }

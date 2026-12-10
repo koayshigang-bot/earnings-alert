@@ -11,6 +11,9 @@ export const emptyState = () => ({
   events: [],         // historical event ledger rows (point-in-time)
   alertsLog: [],      // immutable alert records (never rewritten)
   outcomes: {},       // eventKey -> { t1, t5, t20, t60 } excess returns when resolved
+  seenNews: {},       // headlineKey -> first-seen ISO (news dedupe across runs/feeds)
+  newsQueue: [],      // pending sub-threshold items for the next digest (capped)
+  newsCursor: 0,      // rotating ticker index for news checks
 });
 
 export function loadState(path) {

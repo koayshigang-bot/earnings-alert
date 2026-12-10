@@ -9,7 +9,7 @@
     "dry-run": "node src/main.mjs --dry-run",
     "simulate": "node src/main.mjs --simulate MU --dry-run",
     "backfill": "node src/main.mjs --backfill",
-    "test": "node --test test/analyze.test.mjs"
+    "test": "node --test test/analyze.test.mjs test/news.test.mjs"
   },
   "engines": { "node": ">=20" }
 }
