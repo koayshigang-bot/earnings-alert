@@ -59,8 +59,20 @@ const RULES = [
   },
   {
     type: 'macro',
-    patterns: [/(federal reserve|fed (cut|rais|hold)|inflation|cpi\b|jobs report|recession|rate (cut|hike))/i],
-    dir: (t) => /rate.*cut|easing/i.test(t) ? 'bullish' : /hike|hot inflation/i.test(t) ? 'bearish' : 'neutral',
+    patterns: [/(federal reserve|fed (cut|rais|hold)|inflation|cpi\b|jobs report|recession|rate (cut|hike)|treasury yields? (jump|surge|climb|rise)|bond yields? (jump|surge|climb|rise))/i],
+    dir: (t) => /rate.*cut|easing/i.test(t) ? 'bullish' : /hike|hot inflation|yields?.*(jump|surge|climb|rise)|recession/i.test(t) ? 'bearish' : 'neutral',
+    base: 3,
+  },
+  {
+    type: 'macro',
+    patterns: [/(stock market selloff|market rout|stocks (fall|slide|plunge|tumble)|wall street (slides|tumbles|falls)|sell-?off)/i],
+    dir: (t) => /sell-?off|rout|plunge|tumble|slide/i.test(t) ? 'bearish' : 'neutral',
+    base: 3,
+  },
+  {
+    type: 'supply-demand',
+    patterns: [/(semiconductor (stocks? )?(fall|selloff|drop)|chip stocks? (fall|selloff|drop)|nvidia (shares? )?(fall|drop)|micron (shares? )?(fall|drop))/i],
+    dir: () => 'bearish',
     base: 3,
   },
 ];
@@ -129,6 +141,19 @@ export function classifyNews(item, watchlist) {
     cue: best?.cue ?? 'no strong keyword match',
     source: item.source || 'unknown source',
   };
+}
+
+const MARKET_BUCKETS = [
+  { label: 'Rates/inflation', re: /(federal reserve|\bfed\b|inflation|cpi\b|jobs report|treasury yields?|bond yields?|recession|rate (cut|hike|hold))/i },
+  { label: 'Trade/China rules', re: /(export control|tariff|sanction|entity list|chip ban|trade tension|china restrictions?)/i },
+  { label: 'Chip-sector selling', re: /(semiconductor|chip stocks?|nvidia|micron|amd|broadcom|tsmc)/i },
+  { label: 'Company news', re: /(earnings|guidance|outlook|buyback|dividend|contract|acquis)/i },
+  { label: 'Market-wide selling', re: /(stock market|stocks? (fall|slide|plunge|tumble)|sell-?off|market rout|wall street)/i },
+];
+
+export function marketReasonBucket(item, cls) {
+  const text = `${item.title ?? ''} ${item.description ?? ''}`;
+  return MARKET_BUCKETS.find((b) => b.re.test(text))?.label ?? (cls?.type === 'macro' ? 'Rates/inflation' : 'Market news');
 }
 
 export function formatNewsAlert({ item, cls }) {

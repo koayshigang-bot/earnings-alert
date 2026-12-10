@@ -72,3 +72,11 @@ export const STANDING_QUERIES = [
 ];
 
 export const tickerQuery = (entry) => `${entry.name} ${entry.ticker} stock when:1d`;
+
+// Extra queries used only when a market-wide drop is detected, to find the likely cause quickly.
+export const MARKET_REASON_QUERIES = [
+  '("stock market selloff" OR "stocks fall" OR "Wall Street slides" OR "market rout") when:1d',
+  '(Federal Reserve OR inflation OR CPI OR jobs report OR Treasury yields OR recession) stocks when:1d',
+  '(semiconductor stocks fall OR chip stocks selloff OR Nvidia Micron AMD Broadcom TSMC shares) when:1d',
+  '(export controls OR tariffs OR China chip restrictions OR trade tensions) semiconductor stocks when:1d',
+];

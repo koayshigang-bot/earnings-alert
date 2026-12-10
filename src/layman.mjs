@@ -117,6 +117,37 @@ export function laymanPreEarnings({ entry, schedText, epsTxt, revTxt, prior, bas
   ].join('\n');
 }
 
+const pctText = (x, digits = 1) => (x == null ? 'unknown' : `${x < 0 ? 'down ' : 'up '}${Math.abs(x * 100).toFixed(digits)}%`);
+
+export function laymanMarketDrop({ assessment, reasons = [], unconfirmed = [] }) {
+  const L = [];
+  L.push(`🔴 Market-wide selloff today — most watched tech/chip stocks are down (${assessment.severity} selloff)`);
+  L.push('What the numbers show:');
+  L.push(`• Broad market (SPY): ${pctText(assessment.spyPct)}; chip stocks (SOXX): ${pctText(assessment.soxxPct)}.`);
+  L.push(`• ${assessment.downCount} of ${assessment.quotedCount} watched stocks are down; the typical watched stock is ${pctText(assessment.medianPct)}.`);
+  L.push('• This looks like a market-wide problem, not one company — unless a stock fell much more than the others.');
+  L.push('Likely reasons from today\'s headlines:');
+  if (reasons.length) {
+    for (const r of reasons.slice(0, 5)) L.push(`• ${r.bucket ?? 'Market news'}: "${r.title}" (${r.source ?? 'news'})`);
+    L.push('These headlines appeared around the same time; appearing together does not prove each one caused every drop.');
+  } else {
+    L.push('• No clear single reason found in fresh headlines yet. Broad selling can also come from profit-taking or investors reducing risk after prices ran up.');
+  }
+  if (unconfirmed.length && reasons.length < 3) {
+    L.push(`Not confirmed yet: "${unconfirmed[0].title}" (${unconfirmed[0].source ?? 'news'}).`);
+  }
+  L.push(riskLine(
+    assessment.severity === 'extreme'
+      ? 'this is a heavy market-wide drop — moves can snap back quickly or keep falling if more bad news follows. Avoid panic decisions from one headline.'
+      : assessment.severity === 'heavy'
+        ? 'market-wide drops often bounce partly, but can also continue — check whether your stock has its own company news on top of the market drop.'
+        : 'a moderate market-wide drop may be normal volatility — check the reasons above and whether your stock fell more than the market.'
+  ));
+  L.push(`Details: severity=${assessment.severity}, quoted=${assessment.quotedCount}, down=${assessment.downCount} (${Math.round(assessment.downShare * 100)}%), median=${assessment.medianPct == null ? 'n/a' : (assessment.medianPct * 100).toFixed(2) + '%'}, SPY=${assessment.spyPct == null ? 'n/a' : (assessment.spyPct * 100).toFixed(2) + '%'}, SOXX=${assessment.soxxPct == null ? 'n/a' : (assessment.soxxPct * 100).toFixed(2) + '%'}, reasons_checked=${assessment.reasonsChecked ?? 'n/a'}.`);
+  L.push('Not financial advice — information only.');
+  return L.join('\n');
+}
+
 export function laymanHealth(lines) {
   return [`⚠️ Heads-up about this alert tool:`, ...lines.map((l) => `• ${l}`),
     'Your alerts may be incomplete until the source recovers. Nothing was invented — missing data stays missing.',

@@ -12,9 +12,9 @@ import { analyze, formatSummaryLines } from './analyze.mjs';
 import { findAnalogs, resolveOutcomes, scorecard, regimeFor } from './history.mjs';
 import { detectBigMove, confidenceLabel, findNewsLink } from './bigmove.mjs';
 import { fetchBestQuote, fetchDailyHistory } from './prices.mjs';
-import { fetchGoogleNews, fetchYahooHeadlines, headlineKey, STANDING_QUERIES, tickerQuery, PRIORITY_TICKERS } from './news.mjs';
-import { classifyNews } from './news-analysis.mjs';
-import { laymanSummary, laymanNews, laymanDigest, laymanBigMove, laymanPreEarnings, laymanHealth, laymanScorecard } from './layman.mjs';
+import { fetchGoogleNews, fetchYahooHeadlines, headlineKey, STANDING_QUERIES, MARKET_REASON_QUERIES, tickerQuery, PRIORITY_TICKERS } from './news.mjs';
+import { classifyNews, marketReasonBucket } from './news-analysis.mjs';
+import { laymanSummary, laymanNews, laymanDigest, laymanBigMove, laymanMarketDrop, laymanPreEarnings, laymanHealth, laymanScorecard } from './layman.mjs';
 import { makeHealth } from './health.mjs';
 import { extractItem703, applyItem703 } from './item703.mjs';
 
@@ -37,6 +37,57 @@ async function notify(state, text, logRow) {
 }
 
 const isItem202 = (items) => /(^|,)2\.02(,|$)/.test(items ?? '');
+
+// Market-wide drop assessment (pure): need benchmark quotes + per-ticker day changes.
+function assessMarketDrop(benchQuotes, changes) {
+  const vals = (changes ?? []).filter((x) => x != null && Number.isFinite(x));
+  const quotedCount = vals.length;
+  const downCount = vals.filter((x) => x < 0).length;
+  const sorted = [...vals].sort((a, b) => a - b);
+  const medianPct = quotedCount ? sorted[Math.floor(quotedCount / 2)] : null;
+  const downShare = quotedCount ? downCount / quotedCount : 0;
+  const spyPct = benchQuotes?.SPY?.dayChangePct ?? null;
+  const soxxPct = benchQuotes?.SOXX?.dayChangePct ?? null;
+  const cfg = config.marketDrop;
+  const broad = spyPct != null && spyPct <= cfg.spyPct && downShare >= cfg.downShare && quotedCount >= cfg.minQuoted;
+  const semisLed = soxxPct != null && soxxPct <= cfg.soxxPct && downShare >= cfg.downShare && quotedCount >= cfg.minQuoted;
+  const worst = Math.min(spyPct ?? 0, soxxPct ?? 0, medianPct ?? 0);
+  const severity = worst <= -0.03 ? 'extreme' : worst <= -0.018 ? 'heavy' : 'moderate';
+  return { triggered: broad || semisLed, broad, semisLed, downCount, quotedCount, downShare, medianPct, spyPct, soxxPct, severity };
+}
+
+// Reason hunt for a market-wide drop: fresh macro/policy/sector headlines, strongest non-rumor first.
+async function huntMarketReasons(state, watchlist, { sinceMs = 6 * 3600e3 } = {}) {
+  const seen = new Set();
+  const candidates = [];
+  const add = (item, sourceQuery) => {
+    const key = headlineKey(item.title);
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (item.pubDate && Date.now() - item.pubDate.getTime() > sinceMs) return;
+    const cls = classifyNews(item, watchlist);
+    if (cls.direction !== 'bearish' && cls.type !== 'macro' && cls.type !== 'policy-trade') return;
+    candidates.push({
+      title: item.title, link: item.link, source: item.source ?? sourceQuery,
+      pubDate: item.pubDate?.toISOString() ?? null,
+      bucket: marketReasonBucket(item, cls),
+      type: cls.type, materiality: cls.materiality, confidence: cls.confidence,
+      unverified: cls.unverified, tickers: cls.tickers,
+    });
+  };
+  for (const n of state.recentNews ?? []) {
+    if (Date.now() - new Date(n.at).getTime() <= sinceMs) add({ title: n.title, link: n.link, source: n.source, pubDate: new Date(n.at) }, 'recentNews');
+  }
+  for (const q of MARKET_REASON_QUERIES) {
+    try { for (const item of await fetchGoogleNews(q)) add(item, 'Google News'); }
+    catch (e) { console.warn(`market-reason query failed: ${e.message}`); HEALTH?.fail('google-news', e); }
+  }
+  const score = (r) => r.materiality * 10 - (r.unverified ? 15 : 0) + (r.confidence === 'high' ? 3 : r.confidence === 'medium' ? 1 : 0);
+  candidates.sort((a, b) => score(b) - score(a));
+  const reasons = candidates.filter((r) => !r.unverified).slice(0, 5);
+  const unconfirmed = candidates.filter((r) => r.unverified).slice(0, 2);
+  return { reasons, unconfirmed, checked: candidates.length };
+}
 
 // P2-10: harvest Item 703 from the newest 10-Q/10-K when it is newer than the stored baseline.
 async function harvest703(state, entry, cikMap, submissionsCache) {
@@ -128,6 +179,7 @@ async function livePass(state, watchlist, cikMap) {
   const benchQuotes = {};
   for (const b of config.benchmarks) benchQuotes[b] = await fetchBestQuote(b, HEALTH).catch(() => null);
   const benchHist = await fetchDailyHistory('SOXX', '6mo', HEALTH).catch(() => []);
+  const dayChanges = [];
 
   for (const entry of watchlist) {
     const t = entry.ticker;
@@ -231,6 +283,7 @@ async function livePass(state, watchlist, cikMap) {
     try {
       const { ownFilingToday, peerFilingToday } = await import('./bigmove.mjs');
       const det = await detectBigMove(entry, benchQuotes, HEALTH);
+      if (det.quote?.dayChangePct != null) dayChanges.push(det.quote.dayChangePct);
       if (det.triggered) {
         const ep = state.episodes[t];
         const escalated = !ep || Math.abs(det.quote.dayChangePct ?? 0) >= Math.abs(ep.peakPctAbs ?? 0) + 0.02;
@@ -309,6 +362,30 @@ async function livePass(state, watchlist, cikMap) {
       await notify(state, laymanDigest(items), { kind: 'news-digest', count: items.length });
     }
   } catch (e) { console.warn(`news layer failed (non-fatal): ${e.message}`); HEALTH?.fail('news-layer', e); }
+
+  // --- 5) Market-wide red day: one reason summary instead of a flood of look-alike stock alerts ---
+  try {
+    const assessment = assessMarketDrop(benchQuotes, dayChanges);
+    if (assessment.triggered) {
+      const dayKey = `${etToday()}|market-drop`;
+      const lastSent = state.alerted[dayKey] ? new Date(state.alerted[dayKey]).getTime() : 0;
+      const worsened = !state.marketDropEpisode || assessment.medianPct < (state.marketDropEpisode.medianPct ?? 0) - 0.01;
+      if (Date.now() - lastSent >= config.marketDrop.redAlertCooldownMs || worsened) {
+        const hunt = await huntMarketReasons(state, watchlist);
+        const payload = { ...assessment, reasonsChecked: hunt.checked };
+        await notify(state, laymanMarketDrop({ assessment: payload, reasons: hunt.reasons, unconfirmed: hunt.unconfirmed }), {
+          kind: 'market-drop', severity: assessment.severity, downCount: assessment.downCount, quotedCount: assessment.quotedCount, reasons: hunt.reasons.length,
+        });
+        alertOnce(state, dayKey);
+        state.marketDropEpisode = { startedAt: state.marketDropEpisode?.startedAt ?? new Date().toISOString(), medianPct: assessment.medianPct, severity: assessment.severity };
+      } else {
+        console.log(`Market-drop alert suppressed by cooldown (last ${new Date(lastSent).toISOString()}, median ${assessment.medianPct})`);
+      }
+    } else if (state.marketDropEpisode && (assessment.medianPct == null || assessment.medianPct >= -0.005)) {
+      delete state.marketDropEpisode;
+    }
+  } catch (e) { console.warn(`market-drop check failed (non-fatal): ${e.message}`); }
+
   const res = await resolveOutcomes(state.events).catch(() => ({ resolved: 0, pending: 0 }));
   if (res.resolved) console.log(`Resolved ${res.resolved} outcome windows.`);
 

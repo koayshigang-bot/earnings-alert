@@ -35,4 +35,12 @@ export const config = {
   resultWatchHours: 4,
   // P1-7: these tickers get news-checked every run; the rest rotate.
   priorityTickers: ['MU', 'SNDK', 'NVDA', 'INTC', 'TSLA', 'AMD', 'AVGO', 'TSM'],
+  // Market-wide drop: SPY <= -1% AND >=65% of quoted watchlist down (or SOXX <= -2.5% semis-led variant).
+  marketDrop: {
+    spyPct: -0.01,
+    soxxPct: -0.025,
+    downShare: 0.65,
+    minQuoted: 10,
+    redAlertCooldownMs: 2 * 3600e3,
+  },
 };
