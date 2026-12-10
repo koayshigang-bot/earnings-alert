@@ -9,10 +9,10 @@
     "dry-run": "node src/main.mjs --dry-run",
     "simulate": "node src/main.mjs --simulate MU --dry-run",
     "backfill": "node src/main.mjs --backfill",
-    "test": "node --test test/analyze.test.mjs test/news.test.mjs test/upgrades.test.mjs test/marketdrop.test.mjs",
+    "test": "node --test test/analyze.test.mjs test/news.test.mjs test/upgrades.test.mjs test/marketdrop.test.mjs test/rating.test.mjs",
     "check:secrets": "node scripts/check-secrets.mjs",
     "audit-list": "node src/main.mjs --audit-list",
-    "prepush": "node scripts/check-secrets.mjs && node --test test/analyze.test.mjs test/news.test.mjs test/upgrades.test.mjs test/marketdrop.test.mjs"
+    "prepush": "node scripts/check-secrets.mjs && node --test test/analyze.test.mjs test/news.test.mjs test/upgrades.test.mjs test/marketdrop.test.mjs test/rating.test.mjs"
   },
   "engines": { "node": ">=20" }
 }

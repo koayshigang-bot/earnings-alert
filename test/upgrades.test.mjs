@@ -100,7 +100,7 @@ test('layman summary: plain words first, Risk line present, tech line last', () 
     unknown: ['EPS vs consensus (not parsed)'], parseConfidence: 'high',
   };
   const out = laymanSummary({ ticker: 'MU', name: 'Micron', analysis, filingUrl: 'https://sec.example/x', itemCode: '8-K items=2.02' });
-  assert.ok(out.startsWith('MU — looks bad news (huge size)'));
+  assert.ok(out.startsWith('⭐ 10/10 ⭐ MUST NOTICE: MU — looks bad news (huge size)'));
   assert.match(out, /Risk: guidance was cut/);
   assert.match(out, /Details: Micron filing https:\/\/sec\.example\/x \| 8-K items=2\.02/);
   assert.ok(!/Verdict:/.test(out));

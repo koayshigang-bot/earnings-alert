@@ -5,6 +5,12 @@ export const dirWord = (d) => ({ bullish: 'looks good', bearish: 'looks bad', ne
 export const scoreWord = (n) => ['', 'tiny', 'small', 'medium', 'big', 'huge'][Math.max(0, Math.min(5, n))] ?? '';
 export const riskLine = (specific) => `Risk: ${specific} If in doubt, wait and re-read the official announcement.`;
 
+// User-facing 0-10 rating. Internal materiality stays 1-5 everywhere; this is display-only.
+// 1->2, 2->4, 3->6, 4->8, 5->10. Rumors/denied are capped at materiality 2 internally, so they can never exceed 4/10.
+export const rating10 = (m5) => ({ 1: 2, 2: 4, 3: 6, 4: 8, 5: 10 })[Math.max(1, Math.min(5, Math.round(m5 ?? 1)))] ?? 2;
+export const ratingLabel = (r10) => (r10 >= 9 ? '⭐ MUST NOTICE' : r10 >= 7 ? 'Strong — read soon' : r10 >= 4 ? 'Medium — digest' : 'Weak — can ignore');
+export const ratingBadge = (m5) => { const r = rating10(m5); return `${r >= 9 ? '⭐ ' : ''}${r}/10 ${ratingLabel(r)}`; };
+
 const SIMPLE_GOOD = [
   [/^Guidance RAISED/, 'Future outlook improved.'],
   [/^Guidance LOWERED/, 'Future outlook got worse.'],
@@ -39,7 +45,7 @@ export function laymanAnalogs(t) {
 export function laymanSummary({ ticker, name, analysis, filingUrl, analogText, consensusUsed, itemCode, parsedConfidenceNote = null }) {
   const L = [];
   const good = analysis.good ?? [], bad = analysis.bad ?? [], unknown = analysis.unknown ?? [];
-  L.push(`${ticker} — ${analysis.verdict === 'bullish' ? 'looks good news' : analysis.verdict === 'bearish' ? 'looks bad news' : 'mixed / unclear news'} (${scoreWord(analysis.materiality)} size)`);
+  L.push(`${ratingBadge(analysis.materiality)}: ${ticker} — ${analysis.verdict === 'bullish' ? 'looks good news' : analysis.verdict === 'bearish' ? 'looks bad news' : 'mixed / unclear news'} (${scoreWord(analysis.materiality)} size)`);
   L.push('What happened in simple words:');
   if (analysis.guidance === 'raised') L.push('• The company now expects BETTER results than before. This is the part the market cares about most.');
   else if (analysis.guidance === 'lowered') L.push('• The company now expects WORSE results than before. Even if last quarter was good, this usually hurts the share price.');
@@ -73,7 +79,7 @@ export function laymanSummary({ ticker, name, analysis, filingUrl, analogText, c
 export function laymanNews({ item, cls }) {
   const when = item.pubDate ? new Date(item.pubDate).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'time unknown';
   return [
-    `${cls.scope === 'SECTOR/MACRO' ? 'Whole-sector' : cls.scope} news — ${scoreWord(cls.materiality)} (${cls.materiality}/5)${cls.unverified ? ' — ⚠️ NOT CONFIRMED yet' : ''}`,
+    `${ratingBadge(cls.materiality)}: ${cls.scope === 'SECTOR/MACRO' ? 'Whole-sector' : cls.scope} news — ${scoreWord(cls.materiality)}${cls.unverified ? ' — ⚠️ NOT CONFIRMED yet' : ''}`,
     `Headline: ${item.title}`,
     `Details: type=${cls.type}, direction=${cls.direction}, source=${cls.source}, ${when}${cls.hasNumbers ? ', numbers found' : ''}, matched='${cls.cue}'${cls.unverified ? ', rumor language capped score' : ''}.`,
     riskLine(cls.unverified
@@ -88,13 +94,22 @@ export function laymanNews({ item, cls }) {
 
 export function laymanDigest(items) {
   return [`📰 News round-up — ${items.length} item(s):`,
-    ...items.slice(0, 12).map(({ item, cls }) => `• ${cls.scope}: ${item.title} (${cls.source})`),
+    ...items.slice(0, 12).map(({ item, cls }) => `• [${rating10(cls.materiality)}/10] ${cls.scope}: ${item.title} (${cls.source})`),
     'Not financial advice — information only.'].join('\n');
+}
+
+// Big-move rating: how much you should care, from the size of the move itself.
+export function bigMoveRating(det) {
+  const pct = Math.abs(det.quote?.dayChangePct ?? 0);
+  const vol = det.volumeMultiple ?? 0;
+  if (pct >= 0.06 || vol >= 3) return 5;
+  if (pct >= 0.04 || vol >= 2) return 4;
+  return 3;
 }
 
 export function laymanBigMove({ entry, det, confidence, filingUrl, newsLink }) {
   const L = [
-    `${entry.ticker} moved a lot today — ${det.quote.dayChangePct != null && det.quote.dayChangePct < 0 ? 'down' : 'up'} ${det.quote.dayChangePct != null ? Math.abs(det.quote.dayChangePct * 100).toFixed(1) + '%' : 'unknown amount'}`,
+    `${ratingBadge(bigMoveRating(det))}: ${entry.ticker} moved a lot today — ${det.quote.dayChangePct != null && det.quote.dayChangePct < 0 ? 'down' : 'up'} ${det.quote.dayChangePct != null ? Math.abs(det.quote.dayChangePct * 100).toFixed(1) + '%' : 'unknown amount'}`,
     `Trading activity: ${det.volumeMultiple != null ? det.volumeMultiple.toFixed(1) + '× normal pace' : 'normal'}`,
     `Likely reason: ${confidence}`,
   ];
@@ -121,7 +136,8 @@ const pctText = (x, digits = 1) => (x == null ? 'unknown' : `${x < 0 ? 'down ' :
 
 export function laymanMarketDrop({ assessment, reasons = [], unconfirmed = [] }) {
   const L = [];
-  L.push(`🔴 Market-wide selloff today — most watched tech/chip stocks are down (${assessment.severity} selloff)`);
+  const m5 = assessment.severity === 'extreme' ? 5 : assessment.severity === 'heavy' ? 4 : 3;
+  L.push(`${ratingBadge(m5)}: 🔴 Market-wide selloff today — most watched tech/chip stocks are down (${assessment.severity} selloff) — you MUST notice this`);
   L.push('What the numbers show:');
   L.push(`• Broad market (SPY): ${pctText(assessment.spyPct)}; chip stocks (SOXX): ${pctText(assessment.soxxPct)}.`);
   L.push(`• ${assessment.downCount} of ${assessment.quotedCount} watched stocks are down; the typical watched stock is ${pctText(assessment.medianPct)}.`);

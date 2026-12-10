@@ -63,7 +63,7 @@ test('layman market drop: plain words, reasons, Risk line, tiny details last', (
     reasons: [{ bucket: 'Rates/inflation', title: 'Treasury yields jump after hot CPI', source: 'Reuters' }],
     unconfirmed: [],
   });
-  assert.ok(out.startsWith('🔴 Market-wide selloff'));
+  assert.ok(out.startsWith('8/10 Strong — read soon: 🔴 Market-wide selloff'));
   assert.match(out, /Trace|Rates\/inflation: "Treasury yields jump/);
   assert.match(out, /Risk:/);
   assert.match(out, /Details: severity=heavy/);
